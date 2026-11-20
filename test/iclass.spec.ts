@@ -8,7 +8,7 @@ import { ReservationRepository } from "../src/domains/buaa-classhopper/reservati
 import { signCheckinBody } from "../src/infrastructure/hmac";
 
 const base = "/api/buaa-classhopper/v1/iclass";
-const clock = new Date("2026-10-27T01:40:00Z"); // 09:40, inclusive start of 09:50 class window.
+const clock = new Date("2026-10-27T01:45:00Z"); // 09:45, inclusive start of 09:50 class window.
 const bindings = {
   ...env,
   ICLASS_SERVICE_BASE_URL: "https://iclass.internal",
@@ -422,6 +422,18 @@ describe("iClass user authorization, schedules and immediate sign-in", () => {
       ).status,
     ).toBe(200);
   });
+  it("requires confirmation immediately before the five-minute opening", async () => {
+    await authorize();
+    vi.mocked(fetch).mockClear();
+    const early = createApp(undefined, () => new Date("2026-10-27T01:44:59.999Z"), undefined, verify);
+    const response = await call("/sign-ins", "POST", {
+      date: "2026-10-27", courseScheduleId: "original-1",
+    }, "user-1", early);
+    expect(response.status).toBe(409);
+    expect((await json(response)).data.reason).toBe("SIGN_WINDOW_CONFIRMATION_REQUIRED");
+    expect(vi.mocked(fetch).mock.calls.every(([input]) => new Request(input).method === "GET")).toBe(true);
+  });
+
   it("requires explicit outside-window confirmation and prevents repeated/in-progress work", async () => {
     await authorize();
     const outside = createApp(

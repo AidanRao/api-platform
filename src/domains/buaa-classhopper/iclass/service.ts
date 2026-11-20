@@ -4,6 +4,7 @@ import {
   type AuthorizationRow,
 } from "./repository";
 import { courseTime } from "./schema";
+import { SIGN_WINDOW_BEFORE_MS } from "../reservations/checkin-policy";
 import { ReservationRepository } from "../reservations/repository";
 
 export class IclassService {
@@ -98,7 +99,7 @@ export class IclassService {
           "课程时间无效，请刷新课表",
         );
       const now = this.now().getTime();
-      if (!input.allowOutsideWindow && (now < begin - 600_000 || now > end))
+      if (!input.allowOutsideWindow && (now < begin - SIGN_WINDOW_BEFORE_MS || now > end))
         throw reasonError(
           "SIGN_WINDOW_CONFIRMATION_REQUIRED",
           "当前不在签到时间内，是否仍要尝试？",

@@ -179,7 +179,7 @@ describe("reservations and API tokens", () => {
     const count = await env.API_PLATFORM_DB.prepare("SELECT COUNT(*) AS count FROM buaa_classhopper_reservations").first<{ count: number }>();
     expect(count?.count).toBe(1);
     const late = createApp(async () => ({ email: null, subject: null }),
-      () => new Date(classBegin.getTime() - 10 * 60_000), undefined, sso);
+      () => new Date(classBegin.getTime() - 5 * 60_000), undefined, sso);
     const repeated = await call(base, "POST", { ...input, studentId: "changed", studentName: "王五" }, undefined, late);
     expect(repeated.status).toBe(200);
     expect(await data<{ studentId: string; studentName: string }>(repeated))
@@ -193,6 +193,17 @@ describe("reservations and API tokens", () => {
       .toMatchObject({ studentId: input.studentId, studentName: input.studentName });
     const fresh = await call(base, "POST", { ...input, course: { ...course, id: 999 } }, undefined, late);
     expect(fresh.status).toBe(400);
+  });
+
+  it("accepts new reservations immediately before the five-minute cutoff", async () => {
+    const beforeCutoff = createApp(async () => ({ email: null, subject: null }),
+      () => new Date(classBegin.getTime() - 5 * 60_000 - 1), undefined, sso);
+    const created = await call(base, "POST", input, undefined, beforeCutoff);
+    expect(created.status).toBe(201);
+    const updated = await data<{ studentName: string }>(await call(base, "POST", {
+      ...input, studentName: "李四",
+    }, undefined, beforeCutoff));
+    expect(updated.studentName).toBe("李四");
   });
 
   it("retries an ID collision without changing another reservation", async () => {
@@ -382,8 +393,8 @@ describe("reservations and API tokens", () => {
     const created = await data<{ id: string; nextAttemptAt: string; scheduleVersion: number }>(await call(base, "POST", input));
     const target = new Date(created.nextAttemptAt).getTime();
     expect(created.scheduleVersion).toBe(1);
-    expect(target).toBeGreaterThanOrEqual(new Date(course.classBeginTime).getTime() - 8 * 60_000 - 5000);
-    expect(target).toBeLessThanOrEqual(new Date(course.classBeginTime).getTime() - 8 * 60_000 + 5000);
+    expect(target).toBeGreaterThanOrEqual(new Date(course.classBeginTime).getTime() - 4 * 60_000 - 30_000);
+    expect(target).toBeLessThanOrEqual(new Date(course.classBeginTime).getTime() - 4 * 60_000);
     const repository = new ReservationRepository(env.API_PLATFORM_DB);
     const attempt = await repository.beginAttempt(created.id, 1, now);
     const failed = { reservationId: created.id, attemptId: attempt!.activeAttemptId!,

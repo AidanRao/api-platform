@@ -1,7 +1,7 @@
 import type { AdminReservationQuery, CheckinResult, CreateReservation, ReservationEvent, ReservationQuery } from "./schema";
 import { reservationEventSchema, reservationStatusSchema, storedCourseSchema } from "./schema";
 import { generatePublicId } from "../../../infrastructure/public-id";
-import { CHECKIN_TIMEOUT_SECONDS, MAX_CHECKIN_RETRIES, MAX_RESERVATIONS_PER_USER, RESERVATION_WINDOW_MS, scheduledTime } from "./checkin-policy";
+import { CHECKIN_TIMEOUT_SECONDS, MAX_CHECKIN_RETRIES, MAX_RESERVATIONS_PER_USER, RESERVATION_WINDOW_MS, SIGN_WINDOW_BEFORE_MS, scheduledTime } from "./checkin-policy";
 import { retryDelay } from "./timing";
 
 type Row = {
@@ -108,10 +108,10 @@ export class ReservationRepository {
     if (Date.parse(input.course.classBeginTime) > now.getTime() + RESERVATION_WINDOW_MS) return null;
     const key = [userId, input.loginName, input.course.id] as const;
     const existing = await this.byKey(...key);
-    const deadline = new Date(input.course.classBeginTime).getTime() - 10 * 60_000;
+    const deadline = new Date(input.course.classBeginTime).getTime() - SIGN_WINDOW_BEFORE_MS;
     const current = existing ? decode(existing) : null;
     if (current?.status === "CANCELLED") return { reservation: current, created: false, updated: false };
-    const currentClosed = current && now.getTime() >= new Date(current.course.classBeginTime).getTime() - 10 * 60_000;
+    const currentClosed = current && now.getTime() >= new Date(current.course.classBeginTime).getTime() - SIGN_WINDOW_BEFORE_MS;
     if (current && (now.getTime() >= deadline || currentClosed)) {
       return { reservation: current, created: false, updated: false };
     }
@@ -172,7 +172,7 @@ export class ReservationRepository {
         input.course.classBeginTime, input.course.classBeginTime, input.course.classBeginTime,
         firstAttemptAt, input.course.classBeginTime, timestamp, firstAttemptAt,
         ...key,
-        new Date(now.getTime() + 10 * 60_000).toISOString()).first<Row>();
+        new Date(now.getTime() + SIGN_WINDOW_BEFORE_MS).toISOString()).first<Row>();
     if (row) return { reservation: decode(row), created: false, updated: true };
     const unchanged = await this.byKey(...key);
     if (!unchanged) throw new Error("Existing reservation not found");
