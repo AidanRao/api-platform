@@ -3,8 +3,6 @@ import {
   IclassAuthorizationRepository,
   type AuthorizationRow,
 } from "./repository";
-import { courseTime } from "./schema";
-import { SIGN_WINDOW_BEFORE_MS } from "../reservations/checkin-policy";
 import { ReservationRepository } from "../reservations/repository";
 
 export class IclassService {
@@ -71,7 +69,6 @@ export class IclassService {
     input: {
       date: string;
       courseScheduleId: string;
-      allowOutsideWindow: boolean;
     },
   ) {
     const lease = await this.repository.acquire(userId, this.now());
@@ -91,20 +88,6 @@ export class IclassService {
           courseScheduleId: course.courseScheduleId,
           alreadySigned: true,
         };
-      const begin = courseTime(course.classBeginTime),
-        end = courseTime(course.classEndTime);
-      if (!Number.isFinite(begin) || !Number.isFinite(end) || end <= begin)
-        throw reasonError(
-          "ICLASS_INVALID_RESPONSE",
-          "课程时间无效，请刷新课表",
-        );
-      const now = this.now().getTime();
-      if (!input.allowOutsideWindow && (now < begin - SIGN_WINDOW_BEFORE_MS || now > end))
-        throw reasonError(
-          "SIGN_WINDOW_CONFIRMATION_REQUIRED",
-          "当前不在签到时间内，是否仍要尝试？",
-          409,
-        );
       return {
         ...(await this.client.sign(row.login_name, course.courseScheduleId)),
         alreadySigned: false,

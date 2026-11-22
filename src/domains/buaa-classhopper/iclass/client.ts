@@ -5,6 +5,9 @@ import { courseSchema, identitySchema } from "./schema";
 import { IclassNodePool, type IclassNodeEnv } from "./node-pool";
 
 type ClientEnv = IclassNodeEnv;
+const responseSchema = z.object({ code: z.number(), success: z.boolean(), data: z.unknown() });
+const userErrorSchema = z.object({ userMessage: z.string().trim().min(1).max(200) });
+
 export const reasonError = (
   reason: string,
   message: string,
@@ -98,13 +101,9 @@ export class IclassClient {
           : "iClass 服务连接失败，请重试",
       );
     }
-    let payload: { code?: number; success?: boolean; data?: unknown };
+    let payload: z.infer<typeof responseSchema>;
     try {
-      const parsed = z
-        .object({ code: z.number(), success: z.boolean(), data: z.unknown() })
-        .safeParse(await response.json());
-      if (!parsed.success) throw new Error("invalid envelope");
-      payload = parsed.data;
+      payload = responseSchema.parse(await response.json());
     } catch {
       throw reasonError(
         operation === "sign" ? "SIGN_RESULT_UNKNOWN" : "ICLASS_INVALID_RESPONSE",
@@ -113,30 +112,34 @@ export class IclassClient {
     }
     if (response.ok && payload.code === 0 && payload.success === true)
       return payload.data;
+    const userError = userErrorSchema.safeParse(payload.data);
+    const userMessage = !payload.success && userError.success ? userError.data.userMessage : undefined;
+    const upstreamError = (reason: string, fallback: string, status?: Parameters<typeof reasonError>[2]) =>
+      reasonError(reason, userMessage ?? fallback, status);
     switch (payload.code) {
       case 2002:
-        throw reasonError(
+        throw upstreamError(
           "ICLASS_AUTHORIZATION_INVALID",
           "iClass 授权已失效，请在 App 内重新授权",
           403,
         );
       case 2003:
-        throw reasonError("SIGN_REJECTED", "iClass 拒绝本次签到", 409);
+        throw upstreamError("SIGN_REJECTED", "iClass 拒绝本次签到", 409);
       case 2004:
-        throw reasonError(
+        throw upstreamError(
           "SIGN_RESULT_UNKNOWN",
           "签到结果未确认，请刷新课表查看",
         );
       case 1004:
-        throw reasonError("ICLASS_BUSY", "iClass 服务繁忙，请稍后重试", 503);
+        throw upstreamError("ICLASS_BUSY", "iClass 服务繁忙，请稍后重试", 503);
       case 2001:
-        throw reasonError(
+        throw upstreamError(
           "ICLASS_UNAVAILABLE",
           "iClass 服务暂时无法连接校园网络",
           503,
         );
       default:
-        throw reasonError(
+        throw upstreamError(
           "ICLASS_UPSTREAM_ERROR",
           "iClass 服务暂时不可用，请稍后重试",
         );

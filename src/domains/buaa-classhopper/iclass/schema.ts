@@ -21,7 +21,6 @@ export const signInSchema = z
   .object({
     date: dateSchema,
     courseScheduleId: z.string().trim().min(1).max(100),
-    allowOutsideWindow: z.boolean().default(false),
   })
   .strict();
 export const courseSchema = z.object({
@@ -45,12 +44,4 @@ export function shanghaiDate(now: Date): string {
     month: "2-digit",
     day: "2-digit",
   }).format(now);
-}
-export function courseTime(value: string): number {
-  const normalized = value.replace(" ", "T");
-  return Date.parse(
-    /[zZ]$|[+-]\d{2}:\d{2}$/.test(normalized)
-      ? normalized
-      : `${normalized}+08:00`,
-  );
 }

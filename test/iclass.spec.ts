@@ -369,7 +369,7 @@ describe("iClass user authorization, schedules and immediate sign-in", () => {
     await call("/authorization", "DELETE");
     expect((await call("/course-schedules?date=2026-10-27")).status).toBe(403);
   });
-  it("checks ownership and accepts the inclusive time boundaries", async () => {
+  it("checks course ownership and forwards sign-ins regardless of time", async () => {
     await authorize();
     expect(
       (
@@ -404,9 +404,9 @@ describe("iClass user authorization, schedules and immediate sign-in", () => {
         })
       ).status,
     ).toBe(200);
-    const endApp = createApp(
+    const outside = createApp(
       undefined,
-      () => new Date("2026-10-27T02:35:00Z"),
+      () => new Date("2026-10-27T03:00:00Z"),
       undefined,
       verify,
     );
@@ -417,53 +417,26 @@ describe("iClass user authorization, schedules and immediate sign-in", () => {
           "POST",
           { date: "2026-10-27", courseScheduleId: "original-1" },
           "user-1",
-          endApp,
-        )
-      ).status,
-    ).toBe(200);
-  });
-  it("requires confirmation immediately before the five-minute opening", async () => {
-    await authorize();
-    vi.mocked(fetch).mockClear();
-    const early = createApp(undefined, () => new Date("2026-10-27T01:44:59.999Z"), undefined, verify);
-    const response = await call("/sign-ins", "POST", {
-      date: "2026-10-27", courseScheduleId: "original-1",
-    }, "user-1", early);
-    expect(response.status).toBe(409);
-    expect((await json(response)).data.reason).toBe("SIGN_WINDOW_CONFIRMATION_REQUIRED");
-    expect(vi.mocked(fetch).mock.calls.every(([input]) => new Request(input).method === "GET")).toBe(true);
-  });
-
-  it("requires explicit outside-window confirmation and prevents repeated/in-progress work", async () => {
-    await authorize();
-    const outside = createApp(
-      undefined,
-      () => new Date("2026-10-27T03:00:00Z"),
-      undefined,
-      verify,
-    );
-    const input = { date: "2026-10-27", courseScheduleId: "original-1" };
-    const response = await call("/sign-ins", "POST", input, "user-1", outside);
-    expect(response.status).toBe(409);
-    expect((await json(response)).data.reason).toBe(
-      "SIGN_WINDOW_CONFIRMATION_REQUIRED",
-    );
-    vi.mocked(fetch)
-      .mockResolvedValueOnce(reply([course]))
-      .mockResolvedValueOnce(
-        reply({ courseScheduleId: "original-1", stuSignStatus: "1" }),
-      );
-    expect(
-      (
-        await call(
-          "/sign-ins",
-          "POST",
-          { ...input, allowOutsideWindow: true },
-          "user-1",
           outside,
         )
       ).status,
     ).toBe(200);
+  });
+  it("rejects the removed outside-window field", async () => {
+    await authorize();
+    vi.mocked(fetch).mockClear();
+    const response = await call("/sign-ins", "POST", {
+      date: "2026-10-27", courseScheduleId: "original-1",
+      allowOutsideWindow: true,
+    });
+    expect(response.status).toBe(400);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("prevents repeated and in-progress sign-ins", async () => {
+    await authorize();
+    const input = { date: "2026-10-27", courseScheduleId: "original-1" };
+    vi.mocked(fetch).mockClear();
     vi.mocked(fetch).mockResolvedValueOnce(
       reply([{ ...course, signStatus: 1 }]),
     );
@@ -475,6 +448,7 @@ describe("iClass user authorization, schedules and immediate sign-in", () => {
     expect(
       (await json(await call("/sign-ins", "POST", input))).data.reason,
     ).toBe("SIGN_IN_PROGRESS");
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
   it.each(["revoked", "replaced", "renewed"])(
     "does not sign when authorization is %s while querying",
@@ -512,6 +486,49 @@ describe("iClass user authorization, schedules and immediate sign-in", () => {
     expect((await json(await call("/authorization"))).data.authorized).toBe(
       true,
     );
+  });
+  it.each([
+    ["  签到时间有误！  ", "签到时间有误！"],
+    ["当前课程不支持此签到方式", "当前课程不支持此签到方式"],
+    [" ", "iClass 拒绝本次签到"],
+    [undefined, "iClass 拒绝本次签到"],
+    [42, "iClass 拒绝本次签到"],
+    ["x".repeat(201), "iClass 拒绝本次签到"],
+  ])("returns the explicit user message or a fallback for %j", async (userMessage, msg) => {
+    await authorize();
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(reply([course]))
+      .mockResolvedValueOnce(Response.json(
+        {
+          code: 2003,
+          success: false,
+          message: "iClass rejected sign-in: campus diagnostic",
+          data: { userMessage },
+        },
+        { status: 422 },
+      ));
+    const response = await call("/sign-ins", "POST", {
+      date: "2026-10-27",
+      courseScheduleId: "original-1",
+    });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ code: 0, msg, data: { reason: "SIGN_REJECTED" } });
+  });
+  it("uses the same user-message contract for schedule errors", async () => {
+    await authorize();
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({
+      code: 2005,
+      success: false,
+      message: "internal diagnostic",
+      data: { userMessage: "课表暂未开放" },
+    }, { status: 502 }));
+    const response = await call("/course-schedules?date=2026-10-27");
+    expect(response.status).toBe(502);
+    expect(await response.json()).toEqual({
+      code: 0,
+      msg: "课表暂未开放",
+      data: { reason: "ICLASS_UPSTREAM_ERROR" },
+    });
   });
   it("keeps authorization and never retries an uncertain sign-in", async () => {
     await authorize();
