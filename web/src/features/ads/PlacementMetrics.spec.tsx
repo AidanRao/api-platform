@@ -83,9 +83,11 @@ describe("on-demand placement statistics", () => {
   });
 
   it("retains drafts across tabs and does not refetch statistics after saving a placement", async () => {
-    start(); fireEvent.change(await screen.findByLabelText("优先级"), { target: { value: "17" } });
+    start();
+    await userEvent.click(await screen.findByRole("tab", { name: "高级设置" }));
+    fireEvent.change(screen.getByLabelText("优先级"), { target: { value: "17" } });
     await openStats(); await screen.findByRole("table");
-    await userEvent.click(screen.getByRole("tab", { name: "基本信息" }));
+    await userEvent.click(screen.getByRole("tab", { name: "高级设置" }));
     expect((screen.getByLabelText("优先级") as HTMLInputElement).value).toBe("17");
     await userEvent.click(screen.getByRole("button", { name: "保存投放" }));
     await screen.findByText("已保存"); await openStats();

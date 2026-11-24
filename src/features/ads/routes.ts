@@ -292,6 +292,7 @@ export function createPublicAdsRoutes(appId: string, now: () => Date) {
           appId,
           c.req.param("slotKey"),
           now().toISOString(),
+          c.req.raw.headers,
         ),
         "广告位",
       ),

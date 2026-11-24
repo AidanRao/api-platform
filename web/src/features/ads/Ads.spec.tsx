@@ -10,6 +10,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderAdmin, ok, fail, apps } from "../../test-utils";
 import { creativeMaterial, formatSchema, slotMaterials } from "../../../../src/features/ads/schema";
+import { patchMatchRules, type MatchRulesPatch } from "../../../../src/features/ads/match-rules-schema";
 import type {
   Campaign,
   Creative,
@@ -89,6 +90,7 @@ beforeEach(() => {
     targetUrl: null,
     showAdLabel: true,
     priority: 0,
+    matchRules: {},
     enabled: false,
     startsAt: null,
     endsAt: null,
@@ -160,6 +162,7 @@ beforeEach(() => {
           placement = {
             ...placement,
             ...body,
+            matchRules: patchMatchRules(placement.matchRules, (body.matchRules ?? {}) as MatchRulesPatch),
             revision: placement.revision + 1,
           };
         }
@@ -258,6 +261,7 @@ describe("advertising administration", () => {
   it("saves and restores the ad label switch for a placement", async () => {
     const user = userEvent.setup();
     const { router } = renderAdmin("/admin/buaa-classhopper/ads/placements/ADPL-1");
+    await user.click(await screen.findByRole("tab", { name: "高级设置" }));
     const checkbox = await screen.findByRole("checkbox", { name: "显示「广告」标识" });
     expect(checkbox.getAttribute("data-state")).toBe("checked");
     await user.click(checkbox);
@@ -267,6 +271,7 @@ describe("advertising administration", () => {
     await act(() => router.navigate("/admin/buaa-classhopper/ads/placements"));
     await screen.findByRole("heading", { name: "广告投放" });
     await act(() => router.navigate("/admin/buaa-classhopper/ads/placements/ADPL-1"));
+    await user.click(await screen.findByRole("tab", { name: "高级设置" }));
     expect((await screen.findByRole("checkbox", { name: "显示「广告」标识" })).getAttribute("data-state")).toBe("unchecked");
     await user.click(screen.getByRole("checkbox", { name: "显示「广告」标识" }));
     await user.click(screen.getByRole("button", { name: "保存投放" }));
@@ -507,7 +512,16 @@ describe("advertising administration", () => {
     const user = userEvent.setup();
     renderAdmin("/admin/buaa-classhopper/ads/placements/new?campaignId=ADCA-1");
     expect(await within(await screen.findByRole("group", { name: "已选活动" })).findByText("推广活动")).toBeTruthy();
-    expect(screen.getByText("高级设置").closest("details")!.open).toBe(false);
+    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["基本信息", "高级设置", "投放数据"]);
+    expect(screen.queryByLabelText("优先级")).toBeNull();
+    expect(screen.queryByRole("checkbox", { name: "显示「广告」标识" })).toBeNull();
+    await user.click(screen.getByRole("tab", { name: "高级设置" }));
+    const strategy = screen.getByRole("region", { name: "策略" });
+    expect((within(strategy).getByLabelText("优先级") as HTMLInputElement).value).toBe("0");
+    const operator = within(strategy).getByLabelText("版本匹配") as HTMLSelectElement;
+    expect(operator.selectedOptions[0]?.text).toBe("不限版本");
+    expect(screen.getByLabelText("开始时间（上海时间，可选）")).toBeTruthy();
+    await user.click(screen.getByRole("tab", { name: "基本信息" }));
     await user.click(screen.getByRole("button", { name: "选择广告位" }));
     let picker = await screen.findByRole("dialog", { name: "选择广告位" });
     await user.click(await within(picker).findByRole("button", { name: /选择广告位：首页/ }));
@@ -661,30 +675,71 @@ describe("advertising administration", () => {
     expect(await screen.findByText("请选择活动、广告位和素材")).toBeTruthy();
     expect(writes).toHaveLength(0);
   });
-  it("keeps existing placement dates while collapsed and allows clearing them in advanced settings", async () => {
+  it("keeps existing dates and saves advanced edits from either tab", async () => {
     const user = userEvent.setup();
     placement.startsAt = "2026-10-23T00:00:00.000Z";
     placement.endsAt = "2026-10-24T00:00:00.000Z";
     renderAdmin("/admin/buaa-classhopper/ads/placements/ADPL-1");
-    const summary = await screen.findByText("高级设置");
-    const details = summary.closest("details")!;
-    expect(details.open).toBe(false);
-    expect(screen.getByText("已设置投放时间")).toBeTruthy();
+    const advanced = await screen.findByRole("tab", { name: "高级设置" });
+    expect(screen.queryByLabelText("开始时间（上海时间，可选）")).toBeNull();
+    await user.click(advanced);
     fireEvent.change(screen.getByLabelText("优先级"), { target: { value: "5" } });
     await user.click(screen.getByRole("button", { name: "保存投放" }));
     await screen.findByText("已保存");
     expect(writes[0]!.body).toMatchObject({
       startsAt: "2026-10-23T00:00:00.000Z",
       endsAt: "2026-10-24T00:00:00.000Z",
+      priority: 5,
     });
-    await user.click(summary);
-    expect(details.open).toBe(true);
     fireEvent.change(screen.getByLabelText("开始时间（上海时间，可选）"), { target: { value: "" } });
     fireEvent.change(screen.getByLabelText("结束时间（上海时间，可选）"), { target: { value: "" } });
-    await user.click(summary);
+    await user.click(screen.getByRole("tab", { name: "基本信息" }));
     await user.click(screen.getByRole("button", { name: "保存投放" }));
     await waitFor(() => expect(writes).toHaveLength(2));
     expect(writes[1]!.body).toMatchObject({ startsAt: null, endsAt: null });
+  });
+  it("selects a version from a paginated list and only patches the edited rule", async () => {
+    const user = userEvent.setup();
+    placement.matchRules = { futureRule: { region: "CN" } };
+    const fetchImpl = vi.mocked(fetch).getMockImplementation()!;
+    const versionPages: string[] = [];
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const url = new URL(String(input), "https://local.test");
+      if (url.pathname === "/api/admin/buaa-classhopper/versions") {
+        const pageNumber = url.searchParams.get("page")!;
+        versionPages.push(pageNumber);
+        const first = pageNumber === "1";
+        return ok({
+          items: [{ ...meta, version: first ? "3.0.0" : "2.10.0", versionCode: first ? 30000 : 21000,
+            releaseType: first ? "full" : "gray", releaseNotes: "", packageInfo: null, segmentIds: [] }],
+          page: Number(pageNumber), pageSize: 20, total: 21,
+        });
+      }
+      return fetchImpl(input, init);
+    });
+    renderAdmin("/admin/buaa-classhopper/ads/placements/ADPL-1");
+    await user.click(await screen.findByRole("tab", { name: "高级设置" }));
+    await user.selectOptions(screen.getByLabelText("版本匹配"), ">=");
+    await user.click(screen.getByRole("button", { name: "保存投放" }));
+    expect(await screen.findByText("请选择版本匹配的目标版本")).toBeTruthy();
+    expect(writes).toHaveLength(0);
+    expect(versionPages).toEqual([]);
+    await user.click(screen.getByRole("button", { name: "选择版本" }));
+    const picker = within(await screen.findByRole("dialog", { name: "选择版本" }));
+    await picker.findByRole("button", { name: "3.0.0 全量" });
+    await user.click(picker.getByRole("button", { name: "下一页" }));
+    await user.click(await picker.findByRole("button", { name: "2.10.0 灰度" }));
+    expect(versionPages).toEqual(["1", "2"]);
+    await user.click(screen.getByRole("tab", { name: "基本信息" }));
+    await user.click(screen.getByRole("button", { name: "保存投放" }));
+    await waitFor(() => expect(placement.matchRules.appVersion?.version).toBe("2.10.0"));
+    expect(writes[0]?.body.matchRules).toEqual({ appVersion: { operator: ">=", version: "2.10.0" } });
+    await user.click(await screen.findByRole("tab", { name: "高级设置" }));
+    expect(screen.getByRole("button", { name: "版本 2.10.0" })).toBeTruthy();
+    await user.selectOptions(screen.getByLabelText("版本匹配"), "");
+    await user.click(screen.getByRole("button", { name: "保存投放" }));
+    await waitFor(() => expect(placement.matchRules).toEqual({ futureRule: { region: "CN" } }));
+    expect(writes[1]?.body.matchRules).toEqual({ appVersion: null });
   });
   it("shows slot names and published covers and deduplicates shared lookups", async () => {
     campaign.enabled = true;

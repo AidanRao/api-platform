@@ -1,7 +1,7 @@
 import { ApiError } from "../../../http/errors";
 import { mergeMembers, type SegmentReader } from "../../../features/segments/schema";
 import { AccessPolicyRepository } from "./repository";
-import { parseAppVersion } from "./app-version";
+import { parseAppVersion } from "../../../features/versions/app-version";
 import type { AccessPolicy, PolicyConfig } from "./schema";
 
 export class AccessPolicyService {

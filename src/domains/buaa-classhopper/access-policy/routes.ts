@@ -4,7 +4,7 @@ import { errorResponse, methodNotAllowed, successResponse } from "../../../http/
 import { jsonBody, parseInput } from "../../../http/validation";
 import type { AppEnv } from "../../../http/types";
 import { createSegmentService } from "../../../features/segments/service";
-import { HEADER_APP_VERSION } from "./app-version";
+import { HEADER_APP_VERSION } from "../../../features/versions/app-version";
 import { policyUpdateSchema } from "./schema";
 import { AccessPolicyRepository } from "./repository";
 import { AccessPolicyService } from "./service";

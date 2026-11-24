@@ -1,4 +1,4 @@
-import { versionNumberSchema } from "../../../features/versions/schema";
+import { versionNumberSchema } from "./schema";
 
 export const HEADER_APP_VERSION = "X-App-Version";
 

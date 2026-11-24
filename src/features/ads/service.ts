@@ -1,6 +1,7 @@
 import { ApiError } from "../../http/errors";
 import { validatePlatformImage } from "../../infrastructure/image-url";
 import { AdsRepository } from "./repository";
+import { patchMatchRules } from "./match-rules-schema";
 import {
   campaignPatchSchema,
   creativePatchSchema,
@@ -158,8 +159,10 @@ export class AdsService {
       input,
       this.now().toISOString(),
     );
-    if (!value)
+    if (!value) {
+      await this.requireAppVersion(appId, input.matchRules.appVersion?.version);
       throw new ApiError("关联记录已变化，请重新检查活动、广告位和素材", 409);
+    }
     return value;
   }
   async updatePlacement(
@@ -169,12 +172,28 @@ export class AdsService {
   ) {
     const current = requireRecord(await this.repo.placement(appId, id));
     checkRevision(current, input.revision);
-    const next: Placement = { ...current, ...input };
+    const { matchRules, ...fields } = input;
+    const next: Placement = {
+      ...current,
+      ...fields,
+      matchRules: matchRules ? patchMatchRules(current.matchRules, matchRules) : current.matchRules,
+    };
     await this.validatePlacement(appId, next);
+    const updated = await this.repo.updatePlacement(next, this.now().toISOString());
+    const version = next.matchRules.appVersion?.version;
     return this.changed(
-      await this.repo.updatePlacement(next, this.now().toISOString()),
-      () => this.repo.placement(appId, id),
+      updated,
+      async () => {
+        const latest = await this.repo.placement(appId, id);
+        if (latest?.revision === current.revision && version !== current.matchRules.appVersion?.version)
+          await this.requireAppVersion(appId, version);
+        return latest;
+      },
     );
+  }
+  private async requireAppVersion(appId: string, version: string | undefined) {
+    if (version !== undefined && !(await this.repo.hasAppVersion(appId, version)))
+      throw new ApiError("请选择当前 App 版本列表中的版本", 400);
   }
   async deleteCampaign(id: string, revision: number) {
     checkRevision(requireRecord(await this.repo.campaign(id)), revision);

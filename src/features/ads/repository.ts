@@ -1,4 +1,5 @@
 import { generatePublicId } from "../../infrastructure/public-id";
+import { deliveryRuleBindings, deliveryRulesCondition } from "./match-rules";
 import {
   campaignSchema,
   creativeSchema,
@@ -23,7 +24,8 @@ const meta = "revision, created_at AS createdAt, updated_at AS updatedAt";
 const campaignColumns = `id, name, notes, enabled, starts_at AS startsAt, ends_at AS endsAt, ${meta}`;
 const creativeColumns = `id, name, type, draft, published_version AS publishedVersion, ${meta}`;
 const slotColumns = `app_id AS appId, slot_key AS slotKey, name, format, max_items AS maxItems, ${meta}`;
-const placementColumns = `id, campaign_id AS campaignId, app_id AS appId, slot_key AS slotKey, creative_id AS creativeId, target_url AS targetUrl, show_ad_label AS showAdLabel, priority, enabled, starts_at AS startsAt, ends_at AS endsAt, ${meta}`;
+const placementColumns = `id, campaign_id AS campaignId, app_id AS appId, slot_key AS slotKey, creative_id AS creativeId, target_url AS targetUrl, show_ad_label AS showAdLabel, priority, match_rules AS matchRules, enabled, starts_at AS startsAt, ends_at AS endsAt, ${meta}`;
+const versionExists = "EXISTS(SELECT 1 FROM app_versions WHERE app_id=? AND version=?)";
 const versionColumns =
   "creative_id AS creativeId, version, content, published_at AS publishedAt";
 // Check draft content on placement writes and the published snapshot on delivery.
@@ -40,7 +42,7 @@ const decodeCampaign = (r: Row) =>
   campaignSchema.parse({ ...r, enabled: !!r.enabled });
 const decodeSlot = (r: Row) => slotSchema.parse(r);
 const decodePlacement = (r: Row) =>
-  placementSchema.parse({ ...r, enabled: !!r.enabled, showAdLabel: !!r.showAdLabel });
+  placementSchema.parse({ ...r, enabled: !!r.enabled, showAdLabel: !!r.showAdLabel, matchRules: JSON.parse(String(r.matchRules)) });
 const decodeVersion = (r: Row) =>
   versionSchema.parse({ ...r, content: JSON.parse(String(r.content)) });
 // A single joined read gives the draft and current published snapshot from the same database snapshot.
@@ -351,10 +353,15 @@ export class AdsRepository {
   private eligibility = `EXISTS(SELECT 1 FROM ad_campaigns WHERE id=?) AND EXISTS(
     SELECT 1 FROM ad_slots s JOIN ad_creatives c ON c.id=? WHERE s.app_id=? AND s.slot_key=?
     AND ${compatibleCreative("c.draft")} AND (?=0 OR c.published_version IS NOT NULL))`;
+  async hasAppVersion(appId: string, version: string) {
+    return !!(await this.statement(`SELECT 1 WHERE ${versionExists}`, [appId, version]).first());
+  }
   async createPlacement(appId: string, v: PlacementInput, now: string) {
+    const version = v.matchRules.appVersion?.version ?? null;
     const r = await this.statement(
-      `INSERT INTO ad_placements(id,campaign_id,app_id,slot_key,creative_id,target_url,show_ad_label,priority,enabled,starts_at,ends_at,created_at,updated_at)
-      SELECT ?,?,?,?,?,?,?,?,?,?,?,?,? WHERE ${this.eligibility} RETURNING ${placementColumns}`,
+      `INSERT INTO ad_placements(id,campaign_id,app_id,slot_key,creative_id,target_url,show_ad_label,priority,match_rules,enabled,starts_at,ends_at,created_at,updated_at)
+      SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE ${this.eligibility}
+      AND (? IS NULL OR ${versionExists}) RETURNING ${placementColumns}`,
       [
         generatePublicId("ADPL", new Date(now), "Asia/Shanghai"),
         v.campaignId,
@@ -364,6 +371,7 @@ export class AdsRepository {
         v.targetUrl,
         Number(v.showAdLabel),
         v.priority,
+        JSON.stringify(v.matchRules),
         Number(v.enabled),
         v.startsAt,
         v.endsAt,
@@ -374,13 +382,20 @@ export class AdsRepository {
         appId,
         v.slotKey,
         Number(v.enabled),
+        version,
+        appId,
+        version,
       ],
     ).first<Row>();
     return r ? decodePlacement(r) : null;
   }
   async updatePlacement(v: Placement, now: string) {
+    const version = v.matchRules.appVersion?.version ?? null;
     const r = await this.statement(
-      `UPDATE ad_placements SET campaign_id=?,slot_key=?,creative_id=?,target_url=?,show_ad_label=?,priority=?,enabled=?,starts_at=?,ends_at=?,revision=revision+1,updated_at=? WHERE app_id=? AND id=? AND revision=? AND ${this.eligibility} RETURNING ${placementColumns}`,
+      `UPDATE ad_placements SET campaign_id=?,slot_key=?,creative_id=?,target_url=?,show_ad_label=?,priority=?,match_rules=?,enabled=?,starts_at=?,ends_at=?,revision=revision+1,updated_at=?
+      WHERE app_id=? AND id=? AND revision=? AND ${this.eligibility}
+      AND (? IS NULL OR match_rules ->> '$.appVersion.version' = ? OR ${versionExists})
+      RETURNING ${placementColumns}`,
       [
         v.campaignId,
         v.slotKey,
@@ -388,6 +403,7 @@ export class AdsRepository {
         v.targetUrl,
         Number(v.showAdLabel),
         v.priority,
+        JSON.stringify(v.matchRules),
         Number(v.enabled),
         v.startsAt,
         v.endsAt,
@@ -400,6 +416,10 @@ export class AdsRepository {
         v.appId,
         v.slotKey,
         Number(v.enabled),
+        version,
+        version,
+        v.appId,
+        version,
       ],
     ).first<Row>();
     return r ? decodePlacement(r) : null;
@@ -441,7 +461,7 @@ export class AdsRepository {
       slots: slots!.results,
     });
   }
-  async delivery(appId: string, key: string, now: string) {
+  async delivery(appId: string, key: string, now: string, headers: Headers) {
     const [slots, items] = await this.db.batch<Row>([
       this.statement(
         `SELECT ${slotColumns} FROM ad_slots WHERE app_id=? AND slot_key=?`,
@@ -455,8 +475,9 @@ export class AdsRepository {
         AND ${compatibleCreative("v.content")}
         AND (a.starts_at IS NULL OR a.starts_at<=?) AND (a.ends_at IS NULL OR a.ends_at>?)
         AND (p.starts_at IS NULL OR p.starts_at<=?) AND (p.ends_at IS NULL OR p.ends_at>?)
+        AND ${deliveryRulesCondition}
         ORDER BY p.priority DESC,p.created_at,p.id LIMIT COALESCE((SELECT max_items FROM ad_slots WHERE app_id=? AND slot_key=?),1)`,
-        [appId, key, now, now, now, now, appId, key],
+        [appId, key, now, now, now, now, ...deliveryRuleBindings(headers), appId, key],
       ),
     ]);
     const slot = slots!.results[0];

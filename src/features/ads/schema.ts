@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { BUSINESS_KEY_PATTERN } from "../../infrastructure/business-key";
+import { matchRulesCreateSchema, matchRulesPatchSchema, matchRulesSchema } from "./match-rules-schema";
 
 const name = z.string().trim().min(1, "名称不能为空").max(200);
 const id = z.string().min(1).max(100);
@@ -101,6 +102,7 @@ export const placementCreateSchema = z
     targetUrl: targetUrlSchema.default(null),
     showAdLabel: z.boolean().default(true),
     priority: z.number().int().min(-1_000_000).max(1_000_000).default(0),
+    matchRules: matchRulesCreateSchema.default({}),
     enabled: z.boolean().default(false),
     ...schedule,
   })
@@ -145,6 +147,7 @@ export const placementPatchSchema = z
     targetUrl: targetUrlSchema.optional(),
     showAdLabel: z.boolean().optional(),
     priority: z.number().int().min(-1_000_000).max(1_000_000).optional(),
+    matchRules: matchRulesPatchSchema.optional(),
     enabled: z.boolean().optional(),
     startsAt: timestamp.nullable().optional(),
     endsAt: timestamp.nullable().optional(),
@@ -191,6 +194,7 @@ export const slotSchema = slotCreateSchema.extend({
   ...metadata,
 });
 export const placementSchema = placementCreateSchema.extend({
+  matchRules: matchRulesSchema.default({}),
   id,
   appId: id,
   ...metadata,

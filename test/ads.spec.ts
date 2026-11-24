@@ -1,8 +1,9 @@
 import { env } from "cloudflare:workers";
-import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { beforeAll, beforeEach, describe, expect, inject, it } from "vitest";
 import migration from "../migrations/0005_ads.sql?raw";
 import slotMigration from "../migrations/0006_ads_slots_always_enabled.sql?raw";
 import labelMigration from "../migrations/0009_ads_show_ad_label.sql?raw";
+import rulesMigration from "../migrations/0010_ads_match_rules.sql?raw";
 import { createApp } from "../src/app";
 import { defineApps } from "../src/apps/registry";
 import { AdsRepository } from "../src/features/ads/repository";
@@ -38,15 +39,15 @@ const base = "/api/admin/ads";
 const scoped = (appId = "buaa-classhopper") => `/api/admin/${appId}/ads`;
 const publicUrl = (appId = "buaa-classhopper", key = "home") =>
   `/api/${appId}/ads/slots/${key}`;
-const request = async (path: string, method = "GET", body?: unknown) =>
+const request = async (path: string, method = "GET", body?: unknown, headers?: HeadersInit) =>
   app.request(
     `https://example.com${path}`,
     {
       method,
+      headers: body === undefined ? headers : { "Content-Type": "application/json" },
       ...(body === undefined
         ? {}
         : {
-            headers: { "Content-Type": "application/json" },
             body: JSON.stringify(body),
           }),
     },
@@ -91,8 +92,8 @@ const placement = (
     targetUrl: "buaa-classhopper://annoucement/ANNC-1",
     ...input,
   }).then(read<Placement>);
-const delivery = (appId = "buaa-classhopper") =>
-  request(publicUrl(appId)).then(
+const delivery = (appId = "buaa-classhopper", version?: string) =>
+  request(publicUrl(appId), "GET", undefined, version === undefined ? undefined : { "X-App-Version": version }).then(
     read<{
       items: {
         creativeId: string;
@@ -117,9 +118,12 @@ beforeAll(async () => {
   // Existing placements must keep their visible label after migration.
   await env.API_PLATFORM_DB.prepare("INSERT INTO ad_campaigns(id,name,created_at,updated_at) VALUES('legacy-campaign','旧活动',?,?)").bind(now.toISOString(), now.toISOString()).run();
   await env.API_PLATFORM_DB.prepare("INSERT INTO ad_creatives(id,name,type,draft,created_at,updated_at) VALUES('legacy-creative','旧素材','image','{}',?,?)").bind(now.toISOString(), now.toISOString()).run();
-  await env.API_PLATFORM_DB.prepare("INSERT INTO ad_placements(id,campaign_id,app_id,slot_key,creative_id,created_at,updated_at) VALUES('legacy-placement','legacy-campaign','buaa-classhopper','legacy','legacy-creative',?,?)").bind(now.toISOString(), now.toISOString()).run();
+  await env.API_PLATFORM_DB.prepare("INSERT INTO ad_placements(id,campaign_id,app_id,slot_key,creative_id,priority,created_at,updated_at) VALUES('legacy-placement','legacy-campaign','buaa-classhopper','legacy','legacy-creative',7,?,?)").bind(now.toISOString(), now.toISOString()).run();
   await apply(labelMigration);
-  expect((await new AdsRepository(env.API_PLATFORM_DB).placement("buaa-classhopper", "legacy-placement"))?.showAdLabel).toBe(true);
+  await apply(rulesMigration);
+  for (const query of inject("segmentMigration")) await env.API_PLATFORM_DB.prepare(query).run();
+  expect(await new AdsRepository(env.API_PLATFORM_DB).placement("buaa-classhopper", "legacy-placement"))
+    .toMatchObject({ showAdLabel: true, matchRules: {}, priority: 7 });
   const migrated = await new AdsRepository(env.API_PLATFORM_DB).slot("buaa-classhopper", "legacy");
   expect(migrated).toMatchObject({ slotKey: "legacy", name: "旧广告位", format: "carousel", maxItems: 3, revision: 1 });
   expect(migrated).not.toHaveProperty("enabled");
@@ -128,6 +132,7 @@ beforeEach(async () => {
   await env.API_PLATFORM_DB.batch(
     [
       "ad_placements",
+      "app_versions",
       "ad_slots",
       "ad_creative_versions",
       "ad_creatives",
@@ -135,6 +140,74 @@ beforeEach(async () => {
     ].map((table) => env.API_PLATFORM_DB.prepare(`DELETE FROM ${table}`)),
   );
   now = new Date("2026-10-22T00:00:00.000Z");
+});
+describe("placement matching rules", () => {
+  const appId = "buaa-classhopper";
+  const target = "2.10.0";
+  const versionMatch = (operator: string, version = target) => ({ appVersion: { operator, version } });
+  const register = (id = appId) => request(`/api/admin/${id}/versions`, "POST", { version: target, versionCode: 21000 });
+  const patch = (p: Placement, fields: object) =>
+    request(`${scoped()}/placements/${p.id}`, "PATCH", { revision: p.revision, ...fields });
+
+  it("applies numeric comparisons and fills the slot after version filtering", async () => {
+    expect((await register()).status).toBe(201);
+    const a = await campaign(), c = await creative();
+    await slot();
+    const fallback = await placement(a, c);
+    let targeted = await placement(a, c, appId, { priority: 10, matchRules: versionMatch(">") });
+    const check = async (version: string | undefined, expected: Placement) => {
+      const data = await delivery(appId, version);
+      expect(data.items).toMatchObject([{ placementId: expected.id }]);
+      expect(data.items[0]).not.toHaveProperty("matchRules");
+    };
+    for (const [operator, matches] of [
+      [">", [false, false, true]],
+      ["<", [true, false, false]],
+      [">=", [false, true, true]],
+      ["<=", [true, true, false]],
+      ["==", [false, true, false]],
+    ] as const) {
+      targeted = await patch(targeted, { matchRules: versionMatch(operator) }).then(read<Placement>);
+      for (const [index, version] of ["2.9.0", target, "2.11.0"].entries()) {
+        await check(version, matches[index] ? targeted : fallback);
+      }
+    }
+    await check(undefined, fallback);
+    await check("2.010.0", fallback);
+    await check("2.10.0-beta", fallback);
+    await check("9007199254740992.0.0", fallback);
+  });
+
+  it("validates target versions by app and preserves unrelated stored rules on patch", async () => {
+    expect((await register("second-app")).status).toBe(201);
+    const a = await campaign(), c = await creative();
+    await slot();
+    const fallback = await placement(a, c);
+    const create = (matchRules: object) => request(`${scoped()}/placements`, "POST", {
+      campaignId: a.id, creativeId: c.id, slotKey: "home", matchRules,
+    });
+    expect((await create(versionMatch(">="))).status).toBe(400);
+    expect((await patch(fallback, { matchRules: versionMatch(">=") })).status).toBe(400);
+    expect((await register()).status).toBe(201);
+    expect((await create(versionMatch("!="))).status).toBe(400);
+    expect((await create({ futureRule: {} })).status).toBe(400);
+    expect((await patch(fallback, { matchRules: { futureRule: null } })).status).toBe(400);
+
+    const unknown = { futureRule: { region: "CN" } };
+    let targeted = await placement(a, c, appId, { priority: 10, matchRules: versionMatch(">=") });
+    await env.API_PLATFORM_DB.prepare("UPDATE ad_placements SET match_rules=? WHERE id=?")
+      .bind(JSON.stringify({ ...targeted.matchRules, ...unknown }), targeted.id).run();
+    targeted = await patch(targeted, { priority: 11 }).then(read<Placement>);
+    expect(targeted.matchRules).toEqual({ ...versionMatch(">="), ...unknown });
+    expect((await delivery(appId, target)).items).toMatchObject([{ placementId: fallback.id }]);
+
+    expect((await request(`/api/admin/${appId}/versions/${target}`, "DELETE", { revision: 1 })).status).toBe(200);
+    targeted = await patch(targeted, { matchRules: versionMatch("==") }).then(read<Placement>);
+    expect(targeted.matchRules).toEqual({ ...versionMatch("=="), ...unknown });
+    expect((await patch(targeted, { matchRules: versionMatch("==", "2.11.0") })).status).toBe(400);
+    targeted = await patch(targeted, { matchRules: { appVersion: null } }).then(read<Placement>);
+    expect(targeted.matchRules).toEqual(unknown);
+  });
 });
 describe("shared ads", () => {
   it("publishes text banners without images and preserves their presentation on update", async () => {
