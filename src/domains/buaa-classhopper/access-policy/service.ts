@@ -1,5 +1,6 @@
 import { ApiError } from "../../../http/errors";
 import { mergeMembers, type SegmentReader } from "../../../features/segments/schema";
+import { createSegmentService } from "../../../features/segments/service";
 import { AccessPolicyRepository } from "./repository";
 import { parseAppVersion } from "../../../features/versions/app-version";
 import type { AccessPolicy, PolicyConfig } from "./schema";
@@ -25,6 +26,13 @@ export class AccessPolicyService {
     const { student_name, student_id } = mergeMembers(segments);
     return { schemaVersion: 1, revision, studentIds: student_id, names: student_name };
   }
+}
+
+export function createAccessPolicyService(env: Env, now: () => Date) {
+  return new AccessPolicyService(
+    new AccessPolicyRepository(env.API_PLATFORM_KV),
+    createSegmentService(env.API_PLATFORM_DB, env.API_PLATFORM_KV, now),
+  );
 }
 
 async function fingerprint(value: unknown): Promise<string> {

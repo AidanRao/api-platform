@@ -11,6 +11,7 @@
 ```http
 POST /api/buaa-classhopper/reservations
 Content-Type: application/json
+X-App-Version: 1.5.1
 ```
 
 ```json
@@ -30,7 +31,9 @@ Content-Type: application/json
 }
 ```
 
-`studentName` 为必填姓名，首尾空白会去除，最长 128 个字符。课程 ID 接受正整数或十进制数字字符串，存储和响应时统一为字符串；`courseNum` 可以为空。课程时间必须带偏移量，结束时间晚于开始时间。只允许预约未来 30 天内、且距离上课仍超过 5 分钟的课程；30 天窗口按请求时刻至 `classBeginTime` 计算，恰好 30 天可预约。每位用户最多保留 10 条计入上限的预约记录：`QUEUED`、`IN_PROGRESS` 和 `CANCELLED` 计入，`SUCCESS` 和 `FAILED` 不计入；永久删除或进入后两种状态后可释放名额。超过数量上限返回 HTTP 409，时间超出范围返回 HTTP 400。唯一键为 `(user_id, login_name, course_schedule_id)`：第一次创建返回 HTTP 201，同一预约的重复请求返回 HTTP 200 并保留 ID，且不占用新名额；若仍在可预约时间内，会更新学号、姓名及课程快照。超过截止时间的重复请求返回原记录，不更新内容。
+创建和刷新预约都使用 `X-App-Version` 选择 [iClass 白名单规则](./SEGMENTS.md)，版本未匹配或版本号缺失、无效时沿用各自的默认策略。Worker 使用 `loginName` 向 iClass 查询身份，核验后的姓名或学号任一命中即可提交，保存时使用核验后的姓名和学号。空名单或身份未命中返回 HTTP 403，并提示无法提交预约。版本策略设为不可用时返回 HTTP 426。
+
+请求中的 `studentName` 和 `studentId` 为必填字段，首尾空白会去除，最长 128 个字符。课程 ID 接受正整数或十进制数字字符串，存储和响应时统一为字符串；`courseNum` 可以为空。课程时间必须带偏移量，结束时间晚于开始时间。只允许预约未来 30 天内、且距离上课仍超过 5 分钟的课程；30 天窗口按请求时刻至 `classBeginTime` 计算，恰好 30 天可预约。每位用户最多保留 10 条计入上限的预约记录：`QUEUED`、`IN_PROGRESS` 和 `CANCELLED` 计入，`SUCCESS` 和 `FAILED` 不计入；永久删除或进入后两种状态后可释放名额。超过数量上限返回 HTTP 409，时间超出范围返回 HTTP 400。唯一键为 `(user_id, login_name, course_schedule_id)`：第一次创建返回 HTTP 201，同一预约的重复请求返回 HTTP 200 并保留 ID，且不占用新名额；若仍在可预约时间内，会更新学号、姓名及课程快照。超过截止时间的重复请求返回原记录，不更新内容。
 
 新预约 ID 格式为 `RSV-YYYYMMDD-XXXXXXXXXX`，例如 `RSV-20261002-K7M2Q9A8P3`。日期取创建时的上海日历日，末段为 Web Crypto 生成的 10 位大写 Base36 随机字符。通用生成器可自定义前缀；数据库仍以不透明的 `TEXT PRIMARY KEY` 保存 ID，并保留业务唯一键。ID 碰撞时最多尝试生成 3 个候选值；已有预约保持原 ID，不批量改写外部引用。
 
@@ -100,7 +103,7 @@ Go 服务使用只读 Token 查询签到所需的 `loginName`、`course.id` 和�
 
 ## 部署
 
-部署前先应用数据库迁移 `0004_reservations_and_api_tokens.sql`。Worker 根环境的 `SSO_ISSUER` 指向测试 SSO，production 指向 `https://sso.aidanrao.top`；Android 所用 SSO OAuth 客户端须允许 `api-platform-buaa-classhopper` audience。SSO 的 `loginName`、`studentId` 和 `studentName` 没有在此接口中向 iClass 核验归属。
+部署所需的 D1 迁移包括 `0004_reservations_and_api_tokens.sql` 和白名单共享人群所用的 `0007_app_versions.sql`。Worker 根环境的 `SSO_ISSUER` 指向测试 SSO，production 指向 `https://sso.aidanrao.top`；Android 所用 SSO OAuth 客户端须允许 `api-platform-buaa-classhopper` audience。
 
 本地 `ICLASS_SERVICE_BASE_URL` 在 `wrangler.jsonc` 顶层 `vars` 中指向 `http://127.0.0.1:8020`；执行 `cp .dev.vars.example .dev.vars`，把 `ICLASS_SERVICE_SECRET` 改成与本机 Go 服务相同的值，并确保 Go 进程实际监听 `:8020`。生产课表查询、直接签到和预约签到共用 VPC 节点池：在 `env.production.vpc_services` 声明节点，在 `env.production.vars.ICLASS_SERVICE_BINDINGS` 列出参与分发的绑定名称。当前配置 `ICLASS_PRIVATE_API_ALIYUN` 和 `ICLASS_PRIVATE_API_LAB` 两个节点，各自的 VPC Service 应指向对应 Go 实例。生产 `ICLASS_SERVICE_BASE_URL=http://localhost` 不负责路由，只提供 Host 和路径。生产密钥通过 `npx wrangler secret put ICLASS_SERVICE_SECRET --env production` 设置。Go 服务的 `API_PLATFORM_ACCESS_TOKEN` 只需 `reservations:read` 权限。生产构建采用 `CLOUDFLARE_ENV=production`，确保生成的 Wrangler 配置包含 VPC Service、`iclass-checkin` Workflow 绑定与每分钟修复触发器。两端应使用同步结果协议一同发布。
 

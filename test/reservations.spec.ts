@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import migration from "../migrations/0004_reservations_and_api_tokens.sql?raw";
 import { createApp } from "../src/app";
@@ -8,11 +8,16 @@ import { defineApps } from "../src/apps/registry";
 import { AccessDeniedError } from "../src/http/access-auth";
 import { createSsoVerifier } from "../src/http/sso-auth";
 import { generateApiToken, hashApiToken } from "../src/http/api-token";
+import { ACCESS_POLICY_KEY } from "../src/domains/buaa-classhopper/access-policy/repository";
+import { type PolicyConfig } from "../src/domains/buaa-classhopper/access-policy/schema";
+import { emptyMembers } from "../src/features/segments/schema";
+import { createSegmentService } from "../src/features/segments/service";
 import { ReservationRepository } from "../src/domains/buaa-classhopper/reservations/repository";
 import { createCheckinClient } from "../src/domains/buaa-classhopper/reservations/checkin-client";
 import { executeCheckin } from "../src/domains/buaa-classhopper/reservations/checkin-service";
 import { createReservationSchema } from "../src/domains/buaa-classhopper/reservations/schema";
 import { reconcileWorkflows } from "../src/domains/buaa-classhopper/reservations/workflow";
+import { migrate as migrateSegments } from "./segment-fixture";
 
 const base = "/api/buaa-classhopper/reservations";
 const detailBase = "/api/token/buaa-classhopper/reservations";
@@ -30,15 +35,21 @@ const course = {
   classBeginTime: classBegin.toISOString(), classEndTime: classEnd.toISOString(),
 };
 const input = { loginName: "student123", studentId: "23370001", studentName: "张三", course };
-function call(path: string, method = "GET", body?: unknown, token?: string, target = app) {
+const secondStudent = { loginName: "student456", studentId: "23370002", studentName: "李四" };
+const appVersion = "1.5.1";
+const bindings = { ...env, ICLASS_SERVICE_SECRET: "test-hmac" };
+let policy: PolicyConfig;
+function call(path: string, method = "GET", body?: unknown, token?: string, target = app,
+  version: string | null = appVersion) {
   return target.request(`https://example.com${path}`, {
     method,
     headers: {
       ...(body === undefined ? {} : { "Content-Type": "application/json" }),
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(version === null ? {} : { "X-App-Version": version }),
     },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-  }, env);
+  }, bindings);
 }
 async function data<T>(response: Response): Promise<T> {
   return (await response.json() as { data: T }).data;
@@ -46,13 +57,57 @@ async function data<T>(response: Response): Promise<T> {
 
 beforeAll(async () => {
   await env.API_PLATFORM_DB.batch(migration.split(";").filter((sql) => sql.trim()).map((sql) => env.API_PLATFORM_DB.prepare(sql)));
+  await migrateSegments();
+  const segments = createSegmentService(env.API_PLATFORM_DB, env.API_PLATFORM_KV, () => now);
+  const byId = await segments.create({ name: "按学号", members: { ...emptyMembers(), student_id: [input.studentId] } });
+  const byName = await segments.create({ name: "按姓名", members: { ...emptyMembers(), student_name: [secondStudent.studentName] } });
+  policy = {
+    revision: 1,
+    rules: [
+      { version: appVersion, segmentIds: [byId.id, byName.id] },
+      { version: "1.5.2", segmentIds: [byName.id] },
+    ],
+    default: { unmatched: { type: "unavailable" }, invalidVersion: { type: "empty" } },
+  };
 });
 beforeEach(async () => {
   await env.API_PLATFORM_DB.prepare("DELETE FROM buaa_classhopper_reservations").run();
   await env.API_PLATFORM_DB.prepare("DELETE FROM api_tokens").run();
+  await env.API_PLATFORM_KV.put(ACCESS_POLICY_KEY, JSON.stringify(policy));
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (request) => {
+    if (!(request instanceof Request) || new URL(request.url).pathname !== "/internal/iclass/identity") {
+      throw new Error("Unexpected upstream request");
+    }
+    const { loginName } = await request.json<{ loginName: string }>();
+    const { studentId, studentName } = loginName === input.loginName ? input : loginName === secondStudent.loginName ? secondStudent
+      : { studentId: "23370003", studentName: "王五" };
+    return Response.json({ code: 0, success: true, data: { studentId, studentName, academyName: null } });
+  });
 });
+afterEach(() => vi.restoreAllMocks());
 
 describe("reservations and API tokens", () => {
+  it("checks verified student identities against the selected version before creating or updating", async () => {
+    const submitted = await call(base, "POST", input);
+    expect(submitted.status).toBe(201);
+    const { id } = await data<{ id: string }>(submitted);
+    const denied = await call(base, "POST", {
+      ...input, course: { ...course, courseName: "不应写入" },
+    }, undefined, app, "1.5.2");
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toMatchObject({ msg: "暂无 APP 使用权限，无法预约签到" });
+    expect(await data(await call(`${base}/${id}`))).toMatchObject({ course: { courseName: course.courseName } });
+
+    expect((await call(base, "POST", { ...input, loginName: "other-student" })).status).toBe(403);
+    expect((await data<{ total: number }>(await call(base))).total).toBe(1);
+    const nameOnly = await call(base, "POST", { ...input, ...secondStudent }, undefined, app, "1.5.2");
+    expect(nameOnly.status).toBe(201);
+    expect((await call(base, "POST", input, undefined, app, "9.0.0")).status).toBe(426);
+    for (const version of [null, "invalid"]) {
+      expect((await call(base, "POST", input, undefined, app, version)).status).toBe(403);
+    }
+  });
+
   it("publishes the app-scoped permission catalog to authenticated administrators", async () => {
     const response = await call(`${tokenAdmin}/permissions`);
     expect(response.status).toBe(200);
@@ -147,8 +202,8 @@ describe("reservations and API tokens", () => {
     expect(repeated.status).toBe(200);
     const updated = await data<{ id: string; studentId: string; studentName: string; course: typeof course }>(repeated);
     expect(updated.id).toBe(first.id);
-    expect(updated.studentId).toBe("23370002");
-    expect(updated.studentName).toBe("李四");
+    expect(updated.studentId).toBe(input.studentId);
+    expect(updated.studentName).toBe(input.studentName);
     expect(updated.course.courseName).toBe("高等数学（新）");
     const rescheduled = await data<{ id: string; scheduleVersion: number; nextAttemptAt: string }>(await call(base, "POST", {
       ...input, studentId: "23370002", studentName: "李四",
@@ -159,11 +214,11 @@ describe("reservations and API tokens", () => {
     expect(new Date(rescheduled.nextAttemptAt).getTime()).toBeGreaterThan(new Date(updated.course.classBeginTime).getTime());
     const stored = await env.API_PLATFORM_DB.prepare("SELECT student_name AS studentName FROM buaa_classhopper_reservations WHERE id = ?")
       .bind(first.id).first<{ studentName: string }>();
-    expect(stored?.studentName).toBe("李四");
+    expect(stored?.studentName).toBe(input.studentName);
     const page = await data<{ items: { studentName: string; course: { classroomName: string } }[]; page: number; pageSize: number; total: number }>(await call(base));
     expect(page).toMatchObject({ page: 1, pageSize: 10, total: 1 });
     expect(page.items).toHaveLength(1);
-    expect(page.items[0]?.studentName).toBe("李四");
+    expect(page.items[0]?.studentName).toBe(input.studentName);
     expect(page.items[0]?.course.classroomName).toBe("B118");
     const other = createApp(async () => ({ email: null, subject: null }), () => now,
       undefined, async () => ({ userId: "user-2", clientId: "android" }));
@@ -180,17 +235,15 @@ describe("reservations and API tokens", () => {
     expect(count?.count).toBe(1);
     const late = createApp(async () => ({ email: null, subject: null }),
       () => new Date(classBegin.getTime() - 5 * 60_000), undefined, sso);
-    const repeated = await call(base, "POST", { ...input, studentId: "changed", studentName: "王五" }, undefined, late);
+    const repeated = await call(base, "POST", { ...input, course: { ...course, courseName: "更新课程" } }, undefined, late);
     expect(repeated.status).toBe(200);
-    expect(await data<{ studentId: string; studentName: string }>(repeated))
-      .toMatchObject({ studentId: input.studentId, studentName: input.studentName });
+    expect(await data(repeated)).toMatchObject({ course: { courseName: course.courseName } });
     const forgedTime = await call(base, "POST", {
       ...input, studentId: "changed", studentName: "王五", course: { ...course,
         classBeginTime: new Date(classBegin.getTime() + 24 * 60 * 60_000).toISOString(),
         classEndTime: new Date(classEnd.getTime() + 24 * 60 * 60_000).toISOString() },
     }, undefined, late);
-    expect(await data<{ studentId: string; studentName: string }>(forgedTime))
-      .toMatchObject({ studentId: input.studentId, studentName: input.studentName });
+    expect(await data(forgedTime)).toMatchObject({ course: { classBeginTime: course.classBeginTime } });
     const fresh = await call(base, "POST", { ...input, course: { ...course, id: 999 } }, undefined, late);
     expect(fresh.status).toBe(400);
   });
@@ -200,10 +253,10 @@ describe("reservations and API tokens", () => {
       () => new Date(classBegin.getTime() - 5 * 60_000 - 1), undefined, sso);
     const created = await call(base, "POST", input, undefined, beforeCutoff);
     expect(created.status).toBe(201);
-    const updated = await data<{ studentName: string }>(await call(base, "POST", {
-      ...input, studentName: "李四",
+    const updated = await data(await call(base, "POST", {
+      ...input, course: { ...course, courseName: "更新课程" },
     }, undefined, beforeCutoff));
-    expect(updated.studentName).toBe("李四");
+    expect(updated).toMatchObject({ course: { courseName: "更新课程" } });
   });
 
   it("retries an ID collision without changing another reservation", async () => {
@@ -280,7 +333,7 @@ describe("reservations and API tokens", () => {
       undefined, async () => ({ userId: "user-2", clientId: "android" }));
     const firstReservation = await data<{ id: string }>(await call(base, "POST", input));
     await call(base, "POST", {
-      ...input, studentId: "23370002", studentName: "李四",
+      ...input, ...secondStudent,
       course: { ...course, id: 12346, courseName: "线性代数" },
     }, undefined, anotherUser);
     await env.API_PLATFORM_DB.prepare("UPDATE buaa_classhopper_reservations SET status = 'SUCCESS' WHERE user_id = 'user-2'").run();

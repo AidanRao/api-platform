@@ -7,6 +7,9 @@ import { ApiError } from "../../../http/errors";
 import { errorResponse, methodNotAllowed, successResponse } from "../../../http/response";
 import { ssoAuth, type SsoVerifier } from "../../../http/sso-auth";
 import type { AppEnv } from "../../../http/types";
+import { HEADER_APP_VERSION } from "../../../features/versions/app-version";
+import { createAccessPolicyService } from "../access-policy/service";
+import { IclassClient } from "../iclass/client";
 import { ReservationRepository } from "./repository";
 import { MAX_RESERVATIONS_PER_USER, scheduledTime } from "./checkin-policy";
 import { adminReservationQuerySchema, createReservationSchema, reservationQuerySchema } from "./schema";
@@ -37,8 +40,17 @@ export function createSsoReservationRoutes(now: () => Date, verifier?: SsoVerifi
     zValidator("json", createReservationSchema, (result) => {
       if (!result.success) return invalid();
     }), async (context) => {
-      const result = await new ReservationRepository(context.env.API_PLATFORM_DB)
-        .createOrUpdate(context.get("ssoIdentity").userId, context.req.valid("json"), now());
+      const input = context.req.valid("json");
+      const submittedAt = now();
+      const policy = await createAccessPolicyService(context.env, now).publicPolicy(context.req.header(HEADER_APP_VERSION));
+      const denied = () => new ApiError("暂无 APP 使用权限，无法预约签到", 403);
+      if (policy.names.length === 0 && policy.studentIds.length === 0) throw denied();
+      const { studentName, studentId } = await new IclassClient(context.env, now).identity(input.loginName);
+      if (!policy.names.includes(studentName) && !policy.studentIds.includes(studentId)) throw denied();
+
+      const repository = new ReservationRepository(context.env.API_PLATFORM_DB);
+      const result = await repository.createOrUpdate(context.get("ssoIdentity").userId,
+        { ...input, studentName, studentId }, submittedAt);
       if (!result) throw new ApiError("课程上课时间不在可预约范围内", 400);
       if ("limitReached" in result) throw new ApiError(`排队中、签到中或已取消的预约最多 ${MAX_RESERVATIONS_PER_USER} 条`, 409);
       if (result.reservation.status === "CANCELLED") throw new ApiError("预约已取消，请使用恢复接口", 409);
@@ -46,7 +58,7 @@ export function createSsoReservationRoutes(now: () => Date, verifier?: SsoVerifi
         await ensureWorkflow(context.env, result.reservation.id, result.reservation.scheduleVersion);
       }
       return successResponse(result.created ? "预约已创建" : result.updated ? "预约已更新" : "预约已存在",
-        await new ReservationRepository(context.env.API_PLATFORM_DB).get(result.reservation.id), result.created ? 201 : 200);
+        await repository.get(result.reservation.id), result.created ? 201 : 200);
     });
   routes.post("/:id/cancel", async (context) => successResponse("预约已取消",
     await changeReservation(context.env, context.req.param("id")!, context.get("ssoIdentity").userId, "cancel", now())));
