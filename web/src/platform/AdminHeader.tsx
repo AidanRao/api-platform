@@ -2,7 +2,7 @@ import { createContext, useContext, useEffect, useMemo, useState, type Dispatch,
 import { Link, useLocation } from "react-router";
 import { ArrowLeft } from "lucide-react";
 import type { AppDefinition } from "../../../src/apps/schema";
-import { appLandingPath, sectionsForApp } from "./sections";
+import { appLandingPath, sectionsForApp, type AdminSection } from "./sections";
 import { Button } from "@/components/ui/button";
 import { SidebarTrigger } from "@/components/ui/sidebar";
 import { cn } from "@/lib/utils";
@@ -30,7 +30,7 @@ export function useAdminPageTitle(title: string) {
   }, [pathname, title, setPageTitle]);
 }
 
-const platformSections = [
+const platformSections: readonly AdminSection[] = [
   { id: "segments", label: "人群管理" },
   { id: "ads/campaigns", label: "广告活动" },
   { id: "ads/creatives", label: "共享素材" },
@@ -43,6 +43,7 @@ const editorTitles: Record<string, { create: string; edit: string }> = {
   "ads/placements": { create: "新建投放", edit: "编辑投放" },
   announcements: { create: "新增草稿", edit: "编辑公告" },
   versions: { create: "新建版本", edit: "编辑版本" },
+  "feature-flags": { create: "新建功能", edit: "编辑功能" },
   "api-tokens": { create: "创建 Token", edit: "编辑 Token" },
 };
 
@@ -52,15 +53,18 @@ export function AdminHeader({ app, platformScope }: { app?: AppDefinition; platf
   const base = app ? `/admin/${encodeURIComponent(app.id)}` : "/admin";
   const sections = app ? sectionsForApp(app) : platformScope ? platformSections : [];
   const section = sections.find(({ id }) => pathname === `${base}/${id}` || pathname.startsWith(`${base}/${id}/`));
+  const parent = sections.find(({ id }) => id === section?.sidebarParent);
   const listPath = section ? `${base}/${section.id}` : null;
   const leaf = listPath ? pathname.slice(listPath.length).replace(/^\//, "") : "";
-  const editor = section && leaf && !leaf.includes("/") ? editorTitles[section.id] : undefined;
+  const editor = section && leaf && (!leaf.includes("/") || (section.id === "feature-flags" && /^[^/]+\/edit$/.test(leaf)))
+    ? editorTitles[section.id] : undefined;
   const title = editor
     ? context?.pageTitle?.pathname === pathname ? context.pageTitle.title : leaf === "new" ? editor.create : editor.edit
     : section?.label;
   const crumbs: { label: string; to?: string }[] = [
     { label: platformScope === "ads" ? "平台广告" : platformScope === "segments" ? "平台管理" : "应用管理", to: "/admin/" },
     ...(app ? [{ label: app.name, to: appLandingPath(app) }] : []),
+    ...(parent ? [{ label: parent.label, to: `${base}/${parent.id}` }] : []),
     ...(section ? [{ label: section.label, ...(editor ? { to: listPath! } : {}) }] : []),
     ...(editor && title ? [{ label: title }] : []),
   ];

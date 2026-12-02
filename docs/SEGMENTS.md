@@ -37,7 +37,7 @@ ID 为自动生成的 `SEGM-YYYYMMDD-XXXXXXXXXX`，稳定且不可修改。名�
 
 详情返回 `{id,name,revision,members,counts,createdAt,updatedAt}`；counts 与 members 使用相同三个字段名。列表返回 `{items,page,pageSize,total}`，其中 items 不含 members。KV key 不对外返回。
 
-不存在返回 404，输入非法返回 400，写入冲突返回 409。仍被版本引用的人群由 Repository 条件删除保护，返回通用 409，不暴露具体业务表或引用来源。不存在 `/:id/references` 接口。
+不存在返回 404，输入非法返回 400，写入冲突返回 409。人群删除时检查版本和灰度开关保存的 ID 数组。删除仍被引用的人群返回通用 409。不提供 `/:id/references` 接口。
 
 ## 模块边界与存储
 

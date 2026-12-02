@@ -33,6 +33,9 @@ function Navigation() {
   const navigate = useNavigate();
   const { setOpenMobile } = useSidebar();
   const app = data?.items.find((item) => item.id === match?.params.appId);
+  const sections = app ? sectionsForApp(app) : [];
+  const current = sections.find(({ id }) => match?.params["*"] === id || match?.params["*"]?.startsWith(`${id}/`));
+  const activeSection = current?.sidebarParent ?? current?.id;
   return <Sidebar><SidebarHeader className="gap-5 p-4">
     <NavLink to="/admin/" className="text-lg font-semibold tracking-tight">API Platform</NavLink>
     <Select value={app?.id ?? ""} onValueChange={(id) => {
@@ -42,8 +45,8 @@ function Navigation() {
       <SelectContent>{data?.items.map((item) => <SelectItem key={item.id} value={item.id}>{item.name}</SelectItem>)}</SelectContent>
     </Select>
   </SidebarHeader><SidebarContent><SidebarGroup><SidebarGroupLabel>平台管理</SidebarGroupLabel><SidebarMenu><SidebarMenuItem><SidebarMenuButton asChild isActive={location.pathname.startsWith("/admin/segments")}><NavLink to="/admin/segments" onClick={() => setOpenMobile(false)}>人群管理</NavLink></SidebarMenuButton></SidebarMenuItem></SidebarMenu></SidebarGroup><SidebarGroup><SidebarGroupLabel>平台广告</SidebarGroupLabel><SidebarMenu>{[{ path: "campaigns", label: "广告活动" }, { path: "creatives", label: "共享素材" }].map((item) => <SidebarMenuItem key={item.path}><SidebarMenuButton asChild isActive={location.pathname.startsWith(`/admin/ads/${item.path}`)}><NavLink to={`/admin/ads/${item.path}`} onClick={() => setOpenMobile(false)}>{item.label}</NavLink></SidebarMenuButton></SidebarMenuItem>)}</SidebarMenu></SidebarGroup><SidebarGroup><SidebarGroupLabel>管理功能</SidebarGroupLabel><SidebarMenu>
-    {app && sectionsForApp(app).map((section) => <SidebarMenuItem key={section.id}>
-      <SidebarMenuButton asChild isActive={location.pathname.startsWith(`/admin/${app.id}/${section.id}`)}><NavLink to={`/admin/${app.id}/${section.id}`} onClick={() => setOpenMobile(false)}>{section.label}</NavLink></SidebarMenuButton>
+    {app && sections.filter((section) => !section.sidebarParent).map((section) => <SidebarMenuItem key={section.id}>
+      <SidebarMenuButton asChild isActive={activeSection === section.id}><NavLink to={`/admin/${app.id}/${section.id}`} onClick={() => setOpenMobile(false)}>{section.label}</NavLink></SidebarMenuButton>
     </SidebarMenuItem>)}
   </SidebarMenu></SidebarGroup></SidebarContent></Sidebar>;
 }

@@ -1,5 +1,6 @@
 import type { AppDefinition } from "./schema";
 import { BUSINESS_KEY_PATTERN } from "../infrastructure/business-key";
+import { featureKeySchema } from "../features/feature-flags/schema";
 export type { AppDefinition } from "./schema";
 
 /** Application identity is code-maintained and independent of business capabilities. */
@@ -41,8 +42,11 @@ export function isAdminPage(pathname: string, apps: readonly AppDefinition[] = A
   const app = appFromAdminPath(pathname, apps);
   if (!app) return false;
   const page = pathname.slice(`/admin/${app.id}`.length).replace(/\/$/, "");
+  const featureEditor = /^\/feature-flags\/([^/]+)\/edit$/.exec(page);
+  if (featureEditor) return featureKeySchema.safeParse(featureEditor[1]).success;
   return /^\/ads\/(?:slots|placements)(?:\/[^/]+)?$/.test(page) || page === "" || /^\/announcements(?:\/[^/]+)?$/.test(page)
     || /^\/versions(?:\/(?:new|(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)))?$/.test(page)
+    || page === "/feature-flags" || page === "/feature-flags/new"
     || page === "/api-tokens" || page === "/api-tokens/new"
     || (app.id === "buaa-classhopper" && (page === "/whitelist" || page === "/reservations"));
 }

@@ -2,13 +2,13 @@
 
 ## 职责与依赖
 
-Segment 在平台共享；公告和版本管理按 App 隔离；广告活动和素材由平台共享，广告位和投放按 App 隔离。不为每个 App 复制通用实现。
+Segment 在平台共享。公告、版本、灰度开关、广告位和投放按 App 隔离，广告活动和素材由平台共享。
 
 | 层次 | 代码入口 | 责任 |
 | --- | --- | --- |
 | App 注册 | `src/apps/registry.ts` | 代码维护 `id`、`name`，校验唯一且合法的路径标识；仅后端维护，前端通过 API 获取 |
 | 后端装配 | `src/apps/routes.ts` | 为每个 App 挂载全部通用能力，另外挂载应用专属扩展 |
-| 通用业务 | `src/features/announcements/`、`src/features/ads/`、`src/features/versions/`、`src/features/segments/` | 各自拥有 schema、存储和业务规则；App 资源接收平台传入的身份 |
+| 通用业务 | `src/features/announcements/`、`src/features/ads/`、`src/features/versions/`、`src/features/feature-flags/`、`src/features/segments/` | 各自拥有 schema、存储和业务规则；App 资源接收平台传入的身份 |
 | 共享媒体 | `src/features/media/`、`src/infrastructure/oss.ts` | 同源上传入口、图片校验和 OSS 存储，不引用公告业务 |
 | 管理框架 | `web/src/App.tsx`、`web/src/platform/` | React Router 路由、App 上下文、TanStack Query、会话草稿和通用 API 客户端 |
 | 应用扩展 | `src/domains/buaa-classhopper/` 与对应前端目录 | 只向 BUAA 提供 iClass 白名单和签到预约 |
@@ -28,6 +28,7 @@ Segment 在平台共享；公告和版本管理按 App 隔离；广告活动和�
 - `/admin/another-app/` 独立管理入口，使用同一 HTML 和管理组件，展示该 App 名称。
 - `/api/another-app/announcement` 公告读取，以及 `/api/admin/another-app/announcement` 管理接口。
 - `/admin/another-app/versions` 版本管理、`/api/admin/another-app/versions` 管理 API，以及 `/api/another-app/versions/latest` 适用版本查询；灰度引用平台共享 Segment，详见 [版本管理](./VERSIONS.md)。
+- `/admin/another-app/feature-flags` 灰度开关管理，`/api/another-app/feature-flags` 查询可用功能，详见 [灰度开关](#灰度开关)。
 - 自动出现在 `GET /api/admin/apps` 和管理端应用选择器中。
 
 未知 App 的入口和接口返回 404。App ID 使用小写字母、数字，可用单个短横线或下划线分隔，例如 `another-app`、`another_app`；不允许重复和 `admin/assets/index/apps/media/token/ads/segments` 保留值。前端从 `/api/admin/apps` 获取目录，根据 URL 匹配应用并向业务组件提供 App 上下文；管理 API 的 App 由后端挂载路径绑定，不接受请求体更改。切换应用前检查未保存内容，确认放弃后清除当前应用草稿，不带入其他 App。
@@ -99,13 +100,35 @@ import { SegmentedChoice } from "@/components/ui/segmented-choice";
 
 广告已实现平台共享 Campaign、Creative，以及按 App 隔离的 AdSlot、Placement；素材草稿与不可变发布版本分开管理。点击行为统一为投放上的 `targetUrl`，由客户端处理 HTTP(S) 与 App 深链接，不接入埋点。
 
-平台入口 `/admin/ads/campaigns`、`/admin/ads/creatives` 不要求选择 App；App 入口 `/admin/:appId/ads/slots`、`/admin/:appId/ads/placements` 管理广告位和投放。表单草稿、缓存显式区分平台与 App 作用域，跨作用域导航提示未保存内容。
+平台入口 `/admin/ads/campaigns`、`/admin/ads/creatives` 不要求选择 App。在 App 的「广告投放」列表中，「新建投放」左侧的「广告位管理」进入现有广告位列表。表单草稿、缓存显式区分平台与 App 作用域，跨作用域导航提示未保存内容。
 
 共享 API 挂载于 `/api/admin/ads`；App 管理 API 挂载于 `/api/admin/:appId/ads`；公开读取为 `/api/:appId/ads/slots/:slotKey`。详见 [广告协议与接入](./ADS.md)。
 
+## 灰度开关
+
+选择 App 后，打开「管理功能」下的「灰度开关」新建、编辑或删除功能。功能 key 在同一 App 唯一并在创建后固定，允许 1–64 个字符，使用小写英文字母、数字及作为分隔符的单个短横线或下划线。`gray` 关联 1–100 个平台共享人群，重复 ID 会合并。`full` 使用空 `segmentIds`，切换为全量会解除已有的人群关联。
+
+`GET /api/:appId/feature-flags` 支持匿名访问。匿名请求获得当前 App 的全量功能。携带该 App 的有效 SSO Bearer Token 时，还会返回 JWT `sub` 在任一所选人群的 `sso_id` 名单中命中的灰度功能。无效凭证返回 `401`，灰度名单读取失败时返回可重试的 `503`。接口拒绝查询参数，使用 `Cache-Control: no-store`。成功时 `data` 为按 key 升序排列的字符串数组，没有适用的功能时返回空数组 `[]`。
+
+```json
+{"code":1,"msg":"获取成功","data":["settings_developers_logs"]}
+```
+
+管理 API 使用 Cloudflare Access，路径以 `/api/admin/:appId/feature-flags` 开头。全部响应沿用 `code/msg/data` 信封和 `Cache-Control: no-store`。单条记录包含 `{key,mode,segmentIds,revision}`。
+
+| 方法与子路径 | 请求和结果 |
+| --- | --- |
+| `GET /` | `page=1&pageSize=20`，每页最多 100 条。返回 `{items,page,pageSize,total}` |
+| `POST /` | `{key,mode,segmentIds}`，成功返回 201 和记录 |
+| `GET /:key` | 返回记录 |
+| `PUT /:key` | `{mode,segmentIds,revision}`，返回保存后的记录 |
+| `DELETE /:key` | `{revision}`，成功返回 `data:null` |
+
+`revision` 为不透明字符串。key 重复、更新或删除使用过期修订、选择已删除人群均返回 `409`。D1 表 `app_feature_flags` 的 `segment_ids` 列存储人群 ID 的 JSON 数组，保存时校验引用并原子替换配置。仍被开关引用的人群无法删除。发布 Worker 及后台前先应用 `0011_feature_flags.sql`。
+
 ## 公共数据库
 
-D1 绑定为 `API_PLATFORM_DB`，建议数据库名为 `api-platform`。公告使用迁移 `0001`–`0003`；签到预约与 API Token 使用 `0004`；广告使用 `0005`–`0006`；平台 Segment、应用版本（含行内 Segment ID 数组）和最新版本设置使用 `0007_app_versions.sql`，安装包 JSON 与 versionCode 使用后续 `0008_version_package_info.sql`。个人名单仅由 Segment 存在 KV 中，版本和白名单不再维护各自名单。
+D1 绑定为 `API_PLATFORM_DB`，建议数据库名为 `api-platform`。公告使用迁移 `0001`–`0003`，签到预约与 API Token 使用 `0004`，广告使用 `0005`–`0006` 及 `0009`–`0010`，平台 Segment 和应用版本使用 `0007`–`0008`，灰度开关使用 `0011`。个人名单由平台 Segment 存在 KV 中。
 
 本地：
 

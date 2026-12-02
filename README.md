@@ -1,6 +1,6 @@
 # API Platform
 
-基于 Cloudflare Workers、Hono、Zod、React、Workers KV 和 D1 的多业务域 API。一个 Worker 服务多个在代码中注册的 App，通用能力按 App 隔离，应用专属能力独立扩展；公开接口无需鉴权，`/api/admin/*` 与 `/admin/*` 由统一的 Cloudflare Access 中间件保护。
+基于 Cloudflare Workers、Hono、Zod、React、Workers KV 和 D1 的多业务域 API。一个 Worker 服务多个在代码中注册的 App，通用能力按 App 隔离，应用专属能力独立扩展。用户接口按各自契约鉴权，`/api/admin/*` 与 `/admin/*` 由统一的 Cloudflare Access 中间件保护。
 
 管理页位于：
 

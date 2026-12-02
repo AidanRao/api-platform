@@ -878,6 +878,21 @@ describe("advertising administration", () => {
       (screen.getByLabelText("点击地址（可选）") as HTMLInputElement).value,
     ).toBe("myapp://first");
   });
+  it("opens slot management from the placement page and highlights placements on the slot page", async () => {
+    const user = userEvent.setup();
+    const { router } = renderAdmin("/admin/buaa-classhopper/ads/placements");
+    const entry = await screen.findByRole("link", { name: "广告位管理" });
+    const create = screen.getByRole("link", { name: "新建投放" });
+    expect(entry.closest("[data-sidebar]")).toBeNull();
+    expect(entry.nextElementSibling).toBe(create);
+    await user.click(entry);
+    expect(await screen.findByRole("heading", { name: "广告位管理" })).toBeTruthy();
+    expect(router.state.location.pathname).toBe("/admin/buaa-classhopper/ads/slots");
+    expect(screen.queryByRole("link", { name: "广告位管理" })).toBeNull();
+    expect(screen.getByRole("link", { name: "广告投放" }).getAttribute("data-active")).toBe("true");
+    await user.click(screen.getByRole("link", { name: "返回广告投放" }));
+    expect(await screen.findByRole("heading", { name: "广告投放" })).toBeTruthy();
+  });
   it("retains the ads section while switching Apps and supports slot deep links", async () => {
     const user = userEvent.setup();
     const { router } = renderAdmin("/admin/buaa-classhopper/ads/slots/home");

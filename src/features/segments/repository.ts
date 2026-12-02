@@ -37,7 +37,8 @@ export class SegmentRepository {
   async delete(id: string, revision: number) {
     try {
       const result = await this.db.prepare(`DELETE FROM segments WHERE id=? AND revision=?
-        AND NOT EXISTS (SELECT 1 FROM app_versions v, json_each(v.segment_ids) ref WHERE ref.value=segments.id)`)
+        AND NOT EXISTS (SELECT 1 FROM app_versions v, json_each(v.segment_ids) ref WHERE ref.value=segments.id)
+        AND NOT EXISTS (SELECT 1 FROM app_feature_flags f, json_each(f.segment_ids) ref WHERE ref.value=segments.id)`)
         .bind(id, revision).run();
       return result.meta.changes === 1;
     } catch (error) { if (error instanceof Error && /FOREIGN KEY constraint failed/.test(error.message)) return false; throw error; }

@@ -72,18 +72,23 @@ function AdsList({
     <div className="resource-theme space-y-5">
       <header className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-semibold">{labels[resource]}</h1>
-        <Button asChild>
-          <Link to={`${path}/new`}>
-            新建
-            {resource === "creatives"
-              ? "素材"
-              : resource === "campaigns"
-                ? "活动"
-                : resource === "slots"
-                  ? "广告位"
-                  : "投放"}
-          </Link>
-        </Button>
+        <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+          {resource === "placements" && scope && (
+            <Button asChild variant="outline"><Link to={pagePath(scope, "slots")}>广告位管理</Link></Button>
+          )}
+          <Button asChild>
+            <Link to={`${path}/new`}>
+              新建
+              {resource === "creatives"
+                ? "素材"
+                : resource === "campaigns"
+                  ? "活动"
+                  : resource === "slots"
+                    ? "广告位"
+                    : "投放"}
+            </Link>
+          </Button>
+        </div>
       </header>
       <div className="flex flex-wrap items-center gap-3">
         {(resource === "campaigns" || resource === "placements") && (

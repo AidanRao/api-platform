@@ -17,7 +17,7 @@ export const app = createApp(async () => ({ subject: "admin", email: null }), no
 });
 export async function migrate() { await env.API_PLATFORM_DB.batch(inject("segmentMigration").map((s) => env.API_PLATFORM_DB.prepare(s))); }
 export async function clean() {
-  await env.API_PLATFORM_DB.batch(["app_version_settings", "app_versions", "segments"].map((t) => env.API_PLATFORM_DB.prepare(`DELETE FROM ${t}`)));
+  await env.API_PLATFORM_DB.batch(["app_version_settings", "app_versions", "app_feature_flags", "segments"].map((t) => env.API_PLATFORM_DB.prepare(`DELETE FROM ${t}`)));
   await env.API_PLATFORM_KV.delete(ACCESS_POLICY_KEY);
 }
 export async function request(path: string, method = "GET", body?: unknown, headers: Record<string, string> = {}) {
