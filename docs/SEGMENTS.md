@@ -45,9 +45,21 @@ ID 为自动生成的 `SEGM-YYYYMMDD-XXXXXXXXXX`，稳定且不可修改。名�
 
 D1 的 `segments` 保存名称、修订号、当前快照 key 和三个字段条目数，个人名单只存现有 `API_PLATFORM_KV`。key 为 `segments:<id>:members:<uuid>`，值为 `{schemaVersion:1,segmentId,members}`。
 
-每次保存先写唯一的完整 KV 快照，再在 D1 中条件提交名称、条目数和快照引用并递增 revision。过期修订不能覆盖当前数据；KV 写入失败不修改元数据，未提交快照不会参与读取。写入前检查 KV 单值 25 MiB 限制。
+成员变化时写入唯一的完整 KV 快照，仅改名时复用当前快照。D1 按 revision 条件提交名称、条目数、快照引用和历史，并递增 revision。过期修订不能覆盖当前数据；KV 写入失败不修改元数据，未提交快照不会参与读取。写入前检查 KV 单值 25 MiB 限制。
 
-已提交快照缺失、JSON／结构无效或 segmentId 不符，返回可重试的 503，不能解释为空名单。KV 最终一致，新 key 可能暂时不可读。当前及历史快照不设 TTL，首版不增加清理任务。参见 [KV 一致性](https://developers.cloudflare.com/kv/concepts/how-kv-works/)。
+已提交快照缺失、JSON／结构无效或 segmentId 不符，返回可重试的 503，不能解释为空名单。KV 最终一致，新 key 可能暂时不可读。快照不设 TTL，删除人群时尽力回收其快照。参见 [KV 一致性](https://developers.cloudflare.com/kv/concepts/how-kv-works/)。
+
+### 历史版本
+
+先应用 `0012_segment_history.sql` 再部署 Worker。现有人群保留原修订号，`segments.history_json` 从空数组开始。每次成功保存或恢复，将前一个版本的 revision、name、updatedAt 和 snapshotKey 加入历史，完整保留已有历史和后续修订，旧策略已淘汰的记录无法补回。首次写入新格式后，该字段是包含 currentChange 与 versions 的 JSON 对象。各修订的 change 记录名称是否改变及三个字段的新增、删除数量，旧版与当前版可以共用 KV 快照。应用不会扫描或回收上线前已散落的 key。
+
+| 管理接口 | 行为 |
+| --- | --- |
+| `GET /api/admin/segments/:id/versions` | 返回从当前版到最旧版的摘要数组，每项包含 revision、name、updatedAt、change。旧数组按相邻快照补算摘要，缺少前一版的旧记录返回 change:null |
+| `GET /api/admin/segments/:id/versions/:target` | 返回该修订的摘要和 members，修订不存在时返回 404 |
+| `POST /api/admin/segments/:id/versions/:target/restore` | 请求 `{revision}` 为预览时的当前修订号。恢复目标名称与名单，生成下一修订，返回完整人群。并发冲突返回 409 |
+
+在人群名称右侧打开“历史版本”，首版标题为“创建了 Segment 「名称」”，无名称时显示“创建了 Segment”。列表展示各版相对上一版的变更。点击任意版本，按编辑页的姓名、学号、SSO ID 三列只读展示该版的完整名单。相较上一版新增项以绿色和加号标出，删除项以红色、减号与删除线保留，其他项正常显示。首版显示初始名单；前一版已淘汰时展示完整快照并提示。桌面版本列表独立贴靠窗口最右侧，正文保留人群名单。改名前后的名称在同一标题行并列展示。窄屏可从详情返回列表。旧版详情的“还原此历史版本”打开确认弹窗，仅成功还原后替换草稿。保存与还原均保留所有已提交的快照；删除人群成功后按 key 去重回收。KV 删除失败仅记日志，允许少量无引用快照残留。
 
 版本灰度将 Segment ID 数组保存于 `app_versions.segment_ids`，版本 Repository 通过带 revision 和目标人群存在条件的单条 UPDATE 原子替换。Segment Repository 的 DELETE 在同一语句中检查版本引用，避免与引用保存并发时产生悬空 ID。迁移不定义 CHECK、触发器或存储过程；参数和业务规则由应用代码控制。
 

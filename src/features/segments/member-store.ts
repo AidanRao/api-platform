@@ -10,6 +10,15 @@ export class SegmentMemberStore {
       return value.data.members;
     } catch { throw new ApiError("人群名单暂时不可用，请稍后重试", 503); }
   }
+  async release(keys: string[]) {
+    await Promise.all([...new Set(keys)].map(async (key) => {
+      try {
+        await this.kv.delete(key);
+      } catch {
+        console.warn(JSON.stringify({ message: "unused segment snapshot could not be deleted" }));
+      }
+    }));
+  }
   async write(id: string, members: Members) {
     const key = `segments:${id}:members:${crypto.randomUUID()}`;
     const value = JSON.stringify({ schemaVersion: 1, segmentId: id, members });

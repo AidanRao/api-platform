@@ -1,7 +1,8 @@
-import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderAdmin, ok, fail } from "../../test-utils";
+import { summarizeChange } from "../../../../src/features/segments/changes";
 import { emptyMembers, type Segment } from "../../../../src/features/segments/schema";
 
 const path = "/admin/segments", base = "/api/admin/segments";
@@ -11,6 +12,19 @@ beforeEach(() => {
   current = { id, name: "测试人群", members: emptyMembers(), revision: 1, counts: { student_name: 0, student_id: 0, sso_id: 0 }, createdAt: "2026-10-24T00:00:00Z", updatedAt: "2026-10-24T00:00:00Z" }; conflict = false; referenced = false;
   vi.stubGlobal("fetch", vi.fn(async (input: string, init?: RequestInit) => {
     const url = new URL(input, "https://test.invalid"), data = init?.body ? JSON.parse(init.body as string) : {};
+    const original = { ...current, revision: 1, name: "初版", members: { ...emptyMembers(), student_id: ["01"] } };
+    const history = [current, { ...current, revision: 2, name: "第二版", members: emptyMembers() }, original];
+    if (url.pathname === `${base}/${id}/versions`) return ok(history.map((entry, index) => ({ ...entry, change: summarizeChange(history[index + 1] ?? { name: entry.name, members: emptyMembers() }, entry) })));
+    const versionPath = `${base}/${id}/versions/`;
+    if (url.pathname.startsWith(versionPath)) {
+      if (init?.method === "POST") {
+        if (conflict) { current = { ...current, revision: current.revision + 1 }; return fail(409, "人群已被修改，请刷新核对后重试"); }
+        if (data.revision !== current.revision) throw new Error("Unexpected restore revision");
+        current = { ...original, revision: current.revision + 1 };
+        return ok(current);
+      }
+      return ok(history.find((v) => v.revision === Number(url.pathname.slice(versionPath.length))));
+    }
     if (url.pathname === base && init?.method === "POST") { current = { ...current, ...data }; return ok(current); }
     if (url.pathname === `${base}/${id}`) {
       if (init?.method === "PUT") {
@@ -163,6 +177,75 @@ describe("segment management", () => {
     await user.type(input, "失焦后保留");
     await user.click(screen.getByRole("button", { name: "新增姓名" }));
     expect(screen.queryByRole("textbox", { name: "人群名称" })).toBeNull(); expect(screen.getByRole("heading", { name: "失焦后保留" })).toBeTruthy();
+  });
+  it("shows per-save changes, highlights adjacent revisions and confirms a restore without losing drafts on cancel or conflict", async () => {
+    current = { ...current, revision: 3, members: { ...emptyMembers(), student_id: ["03"] } };
+    const user = userEvent.setup(); renderAdmin(`${path}/${id}`);
+    fireEvent.change(await screen.findByLabelText("编辑学号第 1 项"), { target: { value: "draft" } });
+    const open = () => user.click(screen.getByRole("button", { name: "历史版本" }));
+    const select = async (revision: number) => user.click(await screen.findByRole("button", { name: new RegExp(`^v${revision}(?![0-9])`) }));
+    const confirm = async () => {
+      await user.click(await screen.findByRole("button", { name: "还原此历史版本" }));
+      return within(await screen.findByRole("alertdialog", { name: "还原至 v1？" }));
+    };
+    await open();
+    expect(await screen.findByRole("button", { name: /v3.*新增 1 个学号/ })).toBeTruthy();
+    expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes("/versions/"))).toHaveLength(0);
+    expect(screen.getByText("创建了 Segment 「初版」")).toBeTruthy();
+    const panel = screen.getByRole("complementary", { name: "版本列表" });
+    expect(panel.closest("[data-page-content]")).toBeNull();
+    expect(screen.queryByRole("heading", { name: "历史版本" })).toBeNull();
+    await select(3);
+    const diff = within(await screen.findByRole("region", { name: "v2 到 v3 的更改" }));
+    expect((await diff.findByText("03")).tagName).toBe("INS");
+    expect(screen.queryByText("v2 → v3")).toBeNull();
+    const title = diff.getByRole("heading", { level: 1 });
+    expect(title.querySelector("del")?.textContent).toBe("第二版");
+    expect(title.querySelector("ins")?.textContent).toBe(current.name);
+    expect(screen.queryByRole("button", { name: "还原此历史版本" })).toBeNull();
+    expect(screen.queryByLabelText("对比基准")).toBeNull();
+    await select(2);
+    const previous = within(await screen.findByRole("region", { name: "v1 到 v2 的更改" }));
+    expect((await previous.findByText("01")).tagName).toBe("DEL");
+    expect(previous.queryByRole("textbox")).toBeNull();
+    await select(1);
+    await screen.findByRole("list", { name: "学号名单" });
+    const dialog = await confirm();
+    expect(dialog.getByText(/当前未保存的更改将被替换/)).toBeTruthy();
+    await user.click(dialog.getByRole("button", { name: "取消" }));
+    expect(screen.getByRole("button", { name: "还原此历史版本" })).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "返回编辑" }));
+    expect((screen.getByLabelText("编辑学号第 1 项") as HTMLInputElement).value).toBe("draft");
+    await open(); await select(1);
+    conflict = true; await user.click((await confirm()).getByRole("button", { name: "还原" }));
+    await screen.findByText("人群已被修改，请刷新核对后重试");
+    expect(screen.queryByRole("button", { name: "还原此历史版本" })).toBeNull();
+    conflict = false; await select(1);
+    const retry = await confirm();
+    expect(retry.getByText(/当前未保存的更改将被替换/)).toBeTruthy();
+    await user.click(retry.getByRole("button", { name: "还原" }));
+    await screen.findByRole("heading", { name: "初版" });
+    expect((screen.getByLabelText("编辑学号第 1 项") as HTMLInputElement).value).toBe("01");
+    expect(current.revision).toBe(5);
+  });
+  it("shows a retained snapshot without highlighting every member when its predecessor has expired", async () => {
+    current = { ...current, revision: 14, members: { ...emptyMembers(), student_id: ["01", "02"] } };
+    const normalFetch = fetch;
+    vi.stubGlobal("fetch", vi.fn(async (input: string, init?: RequestInit) => {
+      if (input.endsWith("/versions")) return ok([14, 13].map((revision) => ({ ...current, revision, change: null })));
+      if (input.endsWith("/versions/13")) return ok({ ...current, revision: 13, members: { ...emptyMembers(), student_id: ["01"] } });
+      return normalFetch(input, init);
+    }));
+    const user = userEvent.setup(); renderAdmin(`${path}/${id}`);
+    await user.click(await screen.findByRole("button", { name: "历史版本" }));
+    await user.click(await screen.findByRole("button", { name: /v13.*版本快照/ }));
+    const snapshot = within(await screen.findByRole("region", { name: "v13 名单" }));
+    expect(snapshot.getByText("上一版本已不在保留范围内", { exact: false })).toBeTruthy();
+    expect((await snapshot.findByText("01")).tagName).toBe("LI");
+    await user.click(screen.getByRole("button", { name: /v14.*版本快照/ }));
+    const next = within(await screen.findByRole("region", { name: "v13 到 v14 的更改" }));
+    expect((await next.findByText("01")).tagName).toBe("LI");
+    expect(next.getByText("02").tagName).toBe("INS");
   });
   it("shows generic delete protection without fetching consumer references", async () => {
     referenced = true; const user = userEvent.setup(); renderAdmin(path);

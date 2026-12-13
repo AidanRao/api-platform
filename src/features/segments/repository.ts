@@ -1,4 +1,5 @@
-import type { Members, SegmentQuery, StoredSegment } from "./schema";
+import { historySchema, storedVersionSchema } from "./schema";
+import type { Members, SegmentQuery, StoredSegment, StoredVersion, VersionChange } from "./schema";
 
 type Row = Omit<StoredSegment, "counts"> & { studentNameCount: number; studentIdCount: number; ssoIdCount: number };
 const columns = `id,name,snapshot_key AS snapshotKey,revision,created_at AS createdAt,updated_at AS updatedAt,
@@ -6,10 +7,20 @@ const columns = `id,name,snapshot_key AS snapshotKey,revision,created_at AS crea
 function decode({ studentNameCount, studentIdCount, ssoIdCount, ...row }: Row): StoredSegment {
   return { ...row, counts: { student_name: studentNameCount, student_id: studentIdCount, sso_id: ssoIdCount } };
 }
+
 export class SegmentRepository {
   private readonly db: D1DatabaseSession;
   constructor(db: D1Database) { this.db = db.withSession("first-primary"); }
   async get(id: string) { const row = await this.db.prepare(`SELECT ${columns} FROM segments WHERE id=?`).bind(id).first<Row>(); return row ? decode(row) : null; }
+  async getWithHistory(id: string) {
+    const row = await this.db.prepare(`SELECT ${columns},history_json FROM segments WHERE id=?`)
+      .bind(id).first<Row & { history_json: string }>();
+    if (!row) return null;
+    const { history_json, ...current } = row;
+    const raw: unknown = JSON.parse(history_json);
+    const metadata = historySchema.parse(Array.isArray(raw) ? { versions: raw } : raw);
+    return { current: { ...decode(current), change: metadata.currentChange }, history: metadata.versions };
+  }
   async getMany(ids: readonly string[]) {
     if (!ids.length) return [];
     const rows = await this.db.prepare(`SELECT ${columns} FROM segments WHERE id IN (SELECT value FROM json_each(?)) ORDER BY id`).bind(JSON.stringify(ids)).all<Row>();
@@ -29,17 +40,25 @@ export class SegmentRepository {
       .bind(id, name, key, members.student_name.length, members.student_id.length, members.sso_id.length, timestamp, timestamp).run();
     return result.meta.changes === 1;
   }
-  async update(id: string, revision: number, name: string, key: string, members: Members, timestamp: string) {
-    const result = await this.db.prepare(`UPDATE segments SET name=?,snapshot_key=?,student_name_count=?,student_id_count=?,sso_id_count=?,revision=revision+1,updated_at=? WHERE id=? AND revision=?`)
-      .bind(name, key, members.student_name.length, members.student_id.length, members.sso_id.length, timestamp, id, revision).run();
+  async update(current: StoredSegment & { change?: VersionChange }, history: StoredVersion[], name: string, key: string, members: Members, timestamp: string, currentChange: VersionChange) {
+    const { id, revision } = current;
+    const previous = storedVersionSchema.parse(current);
+    const revisions = [previous, ...history];
+    const update = this.db.prepare(`UPDATE segments SET name=?,snapshot_key=?,history_json=?,
+      student_name_count=?,student_id_count=?,sso_id_count=?,revision=revision+1,updated_at=? WHERE id=? AND revision=?`)
+      .bind(name, key, JSON.stringify({ currentChange, versions: revisions }), members.student_name.length, members.student_id.length,
+        members.sso_id.length, timestamp, id, revision);
+
+    const result = await update.run();
     return result.meta.changes === 1;
   }
   async delete(id: string, revision: number) {
     try {
-      const result = await this.db.prepare(`DELETE FROM segments WHERE id=? AND revision=?
+      const deletion = this.db.prepare(`DELETE FROM segments WHERE id=? AND revision=?
         AND NOT EXISTS (SELECT 1 FROM app_versions v, json_each(v.segment_ids) ref WHERE ref.value=segments.id)
         AND NOT EXISTS (SELECT 1 FROM app_feature_flags f, json_each(f.segment_ids) ref WHERE ref.value=segments.id)`)
-        .bind(id, revision).run();
+        .bind(id, revision);
+      const result = await deletion.run();
       return result.meta.changes === 1;
     } catch (error) { if (error instanceof Error && /FOREIGN KEY constraint failed/.test(error.message)) return false; throw error; }
   }

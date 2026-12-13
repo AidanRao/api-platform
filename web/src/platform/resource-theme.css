@@ -26,3 +26,7 @@
 .resource-theme .markdown-preview :is(h1, h2, h3, h4, h5, h6),
 .resource-theme [data-slot="alert-dialog-title"] { font-size: 1rem; }
 .resource-theme .markdown-preview blockquote { border-left-width: 1px; }
+
+/* Radix green 3/11 and red 3/11 for changes in read-only segment history. */
+.resource-theme .history-added { background-color: #e6f6eb; color: #218358; }
+.resource-theme .history-removed { background-color: #feebec; color: var(--destructive); }

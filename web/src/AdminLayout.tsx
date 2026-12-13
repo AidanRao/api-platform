@@ -20,10 +20,10 @@ export function PlatformLayout() {
   const app = apps.data?.items.find((item) => item.id === match?.params.appId);
   useEffect(() => { document.title = app ? `${app.name} / 应用管理` : platformAds ? "API Platform / 平台广告" : platformSegments ? "API Platform / 人群管理" : "API Platform / 应用管理"; }, [app, platformAds, platformSegments]);
   return <ToastProvider><DraftProvider><TooltipProvider><SidebarProvider><AdminHeaderProvider>
-    <Navigation /><SidebarInset><AdminHeader app={app} platformScope={platformAds ? "ads" : platformSegments ? "segments" : null} />
+    <Navigation /><SidebarInset className="min-w-0"><AdminHeader app={app} platformScope={platformAds ? "ads" : platformSegments ? "segments" : null} />
     <main data-page-content className="mx-auto w-full max-w-7xl min-w-0 space-y-6 p-4 pb-[calc(1rem+var(--editor-actions-height,0px))] md:p-8 md:pb-[calc(2rem+var(--editor-actions-height,0px))]">
       {apps.isPending ? <Loading /> : apps.isError ? <><ErrorNotice error={apps.error} /><Button onClick={() => void apps.refetch()}>重新加载应用列表</Button></> : <Outlet />}
-    </main></SidebarInset><DraftNavigationGuard />
+    </main></SidebarInset><div id="admin-right-panel" className="contents" /><DraftNavigationGuard />
   </AdminHeaderProvider></SidebarProvider></TooltipProvider></DraftProvider></ToastProvider>;
 }
 function Navigation() {

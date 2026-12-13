@@ -18,6 +18,16 @@ export function createSegmentRoutes(now: () => Date) {
     audit(c, "create"); return successResponse("人群已创建", value, 201);
   });
   routes.get("/:id", async (c) => successResponse("获取成功", await service(c).get(parseInput(s.segmentIdSchema, c.req.param("id")))));
+  routes.get("/:id/versions", async (c) => successResponse("获取成功",
+    await service(c).versions(parseInput(s.segmentIdSchema, c.req.param("id")))));
+  routes.get("/:id/versions/:target", async (c) => successResponse("获取成功",
+    await service(c).version(parseInput(s.segmentIdSchema, c.req.param("id")), parseInput(s.revisionParamSchema, c.req.param("target")))));
+  routes.post("/:id/versions/:target/restore", async (c) => {
+    const { revision } = parseInput(s.revisionSchema, await jsonBody(c));
+    const value = await service(c).restore(parseInput(s.segmentIdSchema, c.req.param("id")), revision, parseInput(s.revisionParamSchema, c.req.param("target")));
+    audit(c, "restore");
+    return successResponse("人群已恢复", value);
+  });
   routes.put("/:id", async (c) => {
     const input = parseInput(s.segmentUpdateSchema, await jsonBody(c));
     const value = await service(c).update(parseInput(s.segmentIdSchema, c.req.param("id")), input.revision, input);

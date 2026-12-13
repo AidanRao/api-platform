@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { platformClient, jsonRequest } from "../../platform/api";
-import { segmentSchema, segmentPageSchema, type SegmentInput, type SegmentSummary } from "../../../../src/features/segments/schema";
+import { versionDetailSchema, versionSummarySchema, segmentSchema, segmentPageSchema, type SegmentInput, type SegmentSummary } from "../../../../src/features/segments/schema";
 
 export const segmentKey = ["platform", "segments"] as const;
 export const segmentClient = {
@@ -14,6 +14,9 @@ export const segmentClient = {
     }
   },
   get: (id: string, signal?: AbortSignal) => platformClient(`/segments/${encodeURIComponent(id)}`, segmentSchema, { signal }),
+  versions: (id: string, signal?: AbortSignal) => platformClient(`/segments/${encodeURIComponent(id)}/versions`, versionSummarySchema.array().nonempty(), { signal }),
+  version: (id: string, revision: number, signal?: AbortSignal) => platformClient(`/segments/${encodeURIComponent(id)}/versions/${revision}`, versionDetailSchema, { signal }),
+  restore: (id: string, target: number, revision: number) => platformClient(`/segments/${encodeURIComponent(id)}/versions/${target}/restore`, segmentSchema, jsonRequest("POST", { revision })),
   summary: async (id: string, signal?: AbortSignal): Promise<SegmentSummary> => {
     const page = await segmentClient.list(1, id, signal), value = page.items.find((s) => s.id === id);
     if (!value) throw new Error("人群不存在");
