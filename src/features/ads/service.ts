@@ -1,7 +1,9 @@
 import { ApiError } from "../../http/errors";
 import { validatePlatformImage } from "../../infrastructure/image-url";
 import { AdsRepository } from "./repository";
-import { patchMatchRules } from "./match-rules-schema";
+import type { SsoVerifier } from "../../http/sso-auth";
+import { segmentMatcher } from "./match-rules";
+import { patchMatchRules, segmentRuleSchema, type SegmentRule } from "./match-rules-schema";
 import {
   campaignPatchSchema,
   creativePatchSchema,
@@ -41,6 +43,32 @@ export class AdsService {
     private readonly env: Env,
     private readonly now: () => Date,
   ) {}
+  async delivery(appId: string, slotKey: string, request: Request, verify: SsoVerifier) {
+    const { slot, candidates } = requireRecord(
+      await this.repo.deliveryCandidates(appId, slotKey, this.now().toISOString(), request.headers), "广告位",
+    );
+    const ordered: { item: Record<string, unknown>; rule?: SegmentRule }[] = [];
+    const rules: SegmentRule[] = [];
+    let guaranteed = 0;
+    for (const { segment, ...item } of candidates) {
+      if (segment === null) {
+        ordered.push({ item });
+        if (++guaranteed === slot.maxItems) break;
+      } else {
+        const rule = segmentRuleSchema.safeParse(JSON.parse(String(segment)));
+        if (!rule.success) continue;
+        ordered.push({ item, rule: rule.data });
+        rules.push(rule.data);
+      }
+    }
+    const matches = await segmentMatcher(rules, request, appId, this.env, verify);
+    const items = ordered.filter(({ rule }) => !rule || matches(rule)).slice(0, slot.maxItems)
+      .map(({ item }) => ({
+        ...item, showAdLabel: !!item.showAdLabel, content: JSON.parse(String(item.content)),
+      }));
+    return { appId, slotKey, format: slot.format, items };
+  }
+
   private async changed<T extends { revision: number }>(
     result: T | null,
     read: () => Promise<T | null>,
@@ -160,6 +188,7 @@ export class AdsService {
       this.now().toISOString(),
     );
     if (!value) {
+      await this.requireSegments(input);
       await this.requireAppVersion(appId, input.matchRules.appVersion?.version);
       throw new ApiError("关联记录已变化，请重新检查活动、广告位和素材", 409);
     }
@@ -185,11 +214,18 @@ export class AdsService {
       updated,
       async () => {
         const latest = await this.repo.placement(appId, id);
-        if (latest?.revision === current.revision && version !== current.matchRules.appVersion?.version)
-          await this.requireAppVersion(appId, version);
+        if (latest?.revision === current.revision) {
+          await this.requireSegments(next);
+          if (version !== current.matchRules.appVersion?.version) await this.requireAppVersion(appId, version);
+        }
         return latest;
       },
     );
+  }
+  private async requireSegments(input: PlacementInput) {
+    const rule = input.matchRules.segment;
+    if (rule && !await this.repo.hasSegments(rule.segmentIds))
+      throw new ApiError("所选人群不存在，请重新选择", 409);
   }
   private async requireAppVersion(appId: string, version: string | undefined) {
     if (version !== undefined && !(await this.repo.hasAppVersion(appId, version)))

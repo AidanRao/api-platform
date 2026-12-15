@@ -25,6 +25,9 @@ const campaignColumns = `id, name, notes, enabled, starts_at AS startsAt, ends_a
 const creativeColumns = `id, name, type, draft, published_version AS publishedVersion, ${meta}`;
 const slotColumns = `app_id AS appId, slot_key AS slotKey, name, format, max_items AS maxItems, ${meta}`;
 const placementColumns = `id, campaign_id AS campaignId, app_id AS appId, slot_key AS slotKey, creative_id AS creativeId, target_url AS targetUrl, show_ad_label AS showAdLabel, priority, match_rules AS matchRules, enabled, starts_at AS startsAt, ends_at AS endsAt, ${meta}`;
+const segmentsExist = `NOT EXISTS (
+  SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS (SELECT 1 FROM segments WHERE id=ref.value)
+)`;
 const versionExists = "EXISTS(SELECT 1 FROM app_versions WHERE app_id=? AND version=?)";
 const versionColumns =
   "creative_id AS creativeId, version, content, published_at AS publishedAt";
@@ -353,6 +356,9 @@ export class AdsRepository {
   private eligibility = `EXISTS(SELECT 1 FROM ad_campaigns WHERE id=?) AND EXISTS(
     SELECT 1 FROM ad_slots s JOIN ad_creatives c ON c.id=? WHERE s.app_id=? AND s.slot_key=?
     AND ${compatibleCreative("c.draft")} AND (?=0 OR c.published_version IS NOT NULL))`;
+  async hasSegments(ids: string[]) {
+    return !!(await this.statement(`SELECT 1 WHERE ${segmentsExist}`, [JSON.stringify(ids)]).first());
+  }
   async hasAppVersion(appId: string, version: string) {
     return !!(await this.statement(`SELECT 1 WHERE ${versionExists}`, [appId, version]).first());
   }
@@ -361,7 +367,7 @@ export class AdsRepository {
     const r = await this.statement(
       `INSERT INTO ad_placements(id,campaign_id,app_id,slot_key,creative_id,target_url,show_ad_label,priority,match_rules,enabled,starts_at,ends_at,created_at,updated_at)
       SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE ${this.eligibility}
-      AND (? IS NULL OR ${versionExists}) RETURNING ${placementColumns}`,
+      AND ${segmentsExist} AND (? IS NULL OR ${versionExists}) RETURNING ${placementColumns}`,
       [
         generatePublicId("ADPL", new Date(now), "Asia/Shanghai"),
         v.campaignId,
@@ -382,6 +388,7 @@ export class AdsRepository {
         appId,
         v.slotKey,
         Number(v.enabled),
+        JSON.stringify(v.matchRules.segment?.segmentIds ?? []),
         version,
         appId,
         version,
@@ -394,7 +401,7 @@ export class AdsRepository {
     const r = await this.statement(
       `UPDATE ad_placements SET campaign_id=?,slot_key=?,creative_id=?,target_url=?,show_ad_label=?,priority=?,match_rules=?,enabled=?,starts_at=?,ends_at=?,revision=revision+1,updated_at=?
       WHERE app_id=? AND id=? AND revision=? AND ${this.eligibility}
-      AND (? IS NULL OR match_rules ->> '$.appVersion.version' = ? OR ${versionExists})
+      AND ${segmentsExist} AND (? IS NULL OR match_rules ->> '$.appVersion.version' = ? OR ${versionExists})
       RETURNING ${placementColumns}`,
       [
         v.campaignId,
@@ -416,6 +423,7 @@ export class AdsRepository {
         v.appId,
         v.slotKey,
         Number(v.enabled),
+        JSON.stringify(v.matchRules.segment?.segmentIds ?? []),
         version,
         version,
         v.appId,
@@ -461,14 +469,16 @@ export class AdsRepository {
       slots: slots!.results,
     });
   }
-  async delivery(appId: string, key: string, now: string, headers: Headers) {
+  // Each targeted placement can displace at most one fallback from the ordered prefix.
+  async deliveryCandidates(appId: string, key: string, now: string, headers: Headers) {
     const [slots, items] = await this.db.batch<Row>([
       this.statement(
         `SELECT ${slotColumns} FROM ad_slots WHERE app_id=? AND slot_key=?`,
         [appId, key],
       ),
       this.statement(
-        `SELECT p.campaign_id AS campaignId,p.id AS placementId,p.creative_id AS creativeId,v.version AS publishedVersion,v.content,p.target_url AS targetUrl,p.show_ad_label AS showAdLabel
+        `SELECT p.campaign_id AS campaignId,p.id AS placementId,p.creative_id AS creativeId,v.version AS publishedVersion,v.content,p.target_url AS targetUrl,p.show_ad_label AS showAdLabel,
+          p.match_rules -> '$.segment' AS segment
         FROM ad_placements p JOIN ad_campaigns a ON a.id=p.campaign_id JOIN ad_slots s ON s.app_id=p.app_id AND s.slot_key=p.slot_key
         JOIN ad_creatives c ON c.id=p.creative_id JOIN ad_creative_versions v ON v.creative_id=c.id AND v.version=c.published_version
         WHERE p.app_id=? AND p.slot_key=? AND p.enabled=1 AND a.enabled=1
@@ -476,22 +486,13 @@ export class AdsRepository {
         AND (a.starts_at IS NULL OR a.starts_at<=?) AND (a.ends_at IS NULL OR a.ends_at>?)
         AND (p.starts_at IS NULL OR p.starts_at<=?) AND (p.ends_at IS NULL OR p.ends_at>?)
         AND ${deliveryRulesCondition}
-        ORDER BY p.priority DESC,p.created_at,p.id LIMIT COALESCE((SELECT max_items FROM ad_slots WHERE app_id=? AND slot_key=?),1)`,
-        [appId, key, now, now, now, now, ...deliveryRuleBindings(headers), appId, key],
+        ORDER BY p.priority DESC,p.created_at,p.id LIMIT COALESCE((SELECT max_items + (
+          SELECT count(*) FROM ad_placements WHERE app_id=? AND slot_key=? AND enabled=1 AND json_type(match_rules, '$.segment') IS NOT NULL
+        ) FROM ad_slots WHERE app_id=? AND slot_key=?), 1)`,
+        [appId, key, now, now, now, now, ...deliveryRuleBindings(headers), appId, key, appId, key],
       ),
     ]);
     const slot = slots!.results[0];
-    return slot
-      ? {
-          appId,
-          slotKey: key,
-          format: slot.format,
-          items: items!.results.map((r) => ({
-            ...r,
-            showAdLabel: !!r.showAdLabel,
-            content: JSON.parse(String(r.content)),
-          })),
-        }
-      : null;
+    return slot ? { slot: decodeSlot(slot), candidates: items!.results } : null;
   }
 }

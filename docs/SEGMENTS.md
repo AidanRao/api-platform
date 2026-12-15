@@ -37,7 +37,7 @@ ID 为自动生成的 `SEGM-YYYYMMDD-XXXXXXXXXX`，稳定且不可修改。名�
 
 详情返回 `{id,name,revision,members,counts,createdAt,updatedAt}`；counts 与 members 使用相同三个字段名。列表返回 `{items,page,pageSize,total}`，其中 items 不含 members。KV key 不对外返回。
 
-不存在返回 404，输入非法返回 400，写入冲突返回 409。人群删除时检查版本和灰度开关保存的 ID 数组。删除仍被引用的人群返回通用 409。不提供 `/:id/references` 接口。
+不存在返回 404，输入非法返回 400，写入冲突返回 409。人群删除时检查版本、灰度开关和广告投放保存的 ID 数组。删除仍被引用的人群返回通用 409。不提供 `/:id/references` 接口。
 
 ## 模块边界与存储
 
@@ -90,7 +90,7 @@ type PolicyConfig = {
 
 保存检查当前可读的 revision，已观察到的过期修订返回 409，成功后加一。KV 为最终一致存储，不支持原子比较写入，因此同时保存可能互相覆盖；管理端保留整份草稿并支持 409 后核对重试，但不承诺跨地区即时一致或并发互斥。
 
-KV 引用没有数据库外键保护。仅被白名单引用的人群可被删除，删除后只有选中该引用的公开请求返回 503，直到管理员清除或替换失效引用；其他规则或默认结果不受影响。Segment 模块不扫描 KV 业务配置，不维护消费者注册表。版本引用由 Repository 条件写入和删除保护。
+KV 引用没有数据库外键保护。仅被白名单引用的人群可被删除，删除后只有选中该引用的公开请求返回 503，直到管理员清除或替换失效引用；其他规则或默认结果不受影响。Segment 模块不扫描 KV 业务配置，不维护消费者注册表。版本、功能开关和广告投放引用由 Repository 条件写入和删除保护。广告按当前名单的 SSO ID 判断是否属于所选人群的并集，停用投放也保留引用。详见[广告匹配策略](./ADS.md#匹配策略)。
 
 公开路径仍为 `GET /api/buaa-classhopper/v1/iclass/access-policy`，使用 `X-App-Version` 选择结果，不再设置固定最低版本。配置为“返回空名单”（`{type:"empty"}`）时，不加载 Segment 数据，返回 200、`code:1` 和空 `studentIds`、`names` 数组；配置为“不可用”时返回 426，响应体为 `{code:0,msg:"当前版本暂不可用",data:null}`。命中结果的 Segment 不可读时返回 503，不回退默认结果。成功保留 `Cache-Control: public, max-age=60` 和 `Vary: X-App-Version`，错误使用 `no-store`。成功返回：
 

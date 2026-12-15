@@ -15,7 +15,7 @@ export const app = createApp(async () => ({ subject: "admin", email: null }), no
   if (token !== `valid-${appId}`) throw new ApiError("SSO 凭证无效", 401);
   return { userId: "user-1", clientId: "client" };
 });
-export async function migrate() { await env.API_PLATFORM_DB.batch(inject("segmentMigration").map((s) => env.API_PLATFORM_DB.prepare(s))); }
+export async function migrate() { await env.API_PLATFORM_DB.batch([...inject("adsMigration"), ...inject("segmentMigration")].map((s) => env.API_PLATFORM_DB.prepare(s))); }
 export async function clean() {
   await env.API_PLATFORM_DB.batch(["app_version_settings", "app_versions", "app_feature_flags", "segments"].map((t) => env.API_PLATFORM_DB.prepare(`DELETE FROM ${t}`)));
   await env.API_PLATFORM_KV.delete(ACCESS_POLICY_KEY);

@@ -698,6 +698,64 @@ describe("advertising administration", () => {
     await waitFor(() => expect(writes).toHaveLength(2));
     expect(writes[1]!.body).toMatchObject({ startsAt: null, endsAt: null });
   });
+  function mockSegmentOptions() {
+    const options = ["内测用户", "测试组"].map((name, i) => ({
+      ...meta, name, id: `SEGM-20261215-ABCDEFGHI${i}`, counts: { student_id: 0, student_name: 0, sso_id: 1 },
+    }));
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (input, init) =>
+      String(input).includes("/api/admin/segments?") ? ok(page(options)) : original(input, init));
+    return options;
+  }
+  it("creates a targeted placement and shows the stored selection after navigation", async () => {
+    const user = userEvent.setup();
+    const options = mockSegmentOptions();
+    renderAdmin("/admin/buaa-classhopper/ads/placements/new?campaignId=ADCA-1");
+    await user.click(await screen.findByRole("button", { name: "选择广告位" }));
+    await user.click(await screen.findByRole("button", { name: /选择广告位：首页/ }));
+    await user.click(screen.getByRole("button", { name: "选择素材" }));
+    await user.click(await screen.findByRole("button", { name: /选择素材：共享图片/ }));
+    await user.click(screen.getByRole("tab", { name: "高级设置" }));
+    expect((screen.getByLabelText("人群匹配") as HTMLSelectElement).value).toBe("");
+    await user.selectOptions(screen.getByLabelText("人群匹配"), "in");
+    await user.click(screen.getByRole("button", { name: "添加人群" }));
+    const picker = within(await screen.findByRole("dialog", { name: "选择人群" }));
+    await user.click(await picker.findByText("内测用户"));
+    await user.click(picker.getByRole("button", { name: "完成" }));
+    await user.click(screen.getByRole("button", { name: "保存投放" }));
+    await screen.findByRole("heading", { name: "编辑投放" });
+    expect(writes[0]?.body.matchRules).toEqual({ segment: { operator: "in", segmentIds: [options[0]!.id] } });
+    await user.click(screen.getByRole("tab", { name: "高级设置" }));
+    expect((screen.getByLabelText("人群匹配") as HTMLSelectElement).value).toBe("in");
+    expect(await screen.findByText("内测用户")).toBeTruthy();
+  });
+  it("validates, combines and clears segment rules without patching the saved version", async () => {
+    const user = userEvent.setup();
+    const appVersion = { operator: ">=" as const, version: "2.10.0" };
+    placement.matchRules = { appVersion };
+    const options = mockSegmentOptions();
+    renderAdmin("/admin/buaa-classhopper/ads/placements/ADPL-1");
+    await user.click(await screen.findByRole("tab", { name: "高级设置" }));
+    await user.selectOptions(screen.getByLabelText("人群匹配"), "in");
+    const save = () => user.click(screen.getByRole("button", { name: "保存投放" }));
+    await save();
+    expect(await screen.findByText("请至少选择一个人群")).toBeTruthy();
+    expect(writes).toHaveLength(0);
+    await user.click(screen.getByRole("button", { name: "添加人群" }));
+    const picker = within(await screen.findByRole("dialog", { name: "选择人群" }));
+    for (const option of options) await user.click(await picker.findByText(option.name));
+    await user.click(picker.getByRole("button", { name: "完成" }));
+    await user.selectOptions(screen.getByLabelText("人群匹配"), "notIn");
+    await save();
+    const segment = { operator: "notIn", segmentIds: options.map(s => s.id) };
+    await waitFor(() => expect(placement.matchRules).toEqual({ appVersion, segment }));
+    expect(writes[0]?.body.matchRules).toEqual({ segment });
+    expect(await screen.findByText("内测用户")).toBeTruthy();
+    await user.selectOptions(screen.getByLabelText("人群匹配"), "");
+    await save();
+    await waitFor(() => expect(placement.matchRules).toEqual({ appVersion }));
+    expect(writes[1]?.body.matchRules).toEqual({ segment: null });
+  });
   it("selects a version from a paginated list and only patches the edited rule", async () => {
     const user = userEvent.setup();
     placement.matchRules = { futureRule: { region: "CN" } };

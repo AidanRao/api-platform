@@ -12,7 +12,7 @@ import {
   type Placement,
   type PlacementInput,
 } from "../../../../src/features/ads/schema";
-import type { AppVersionRule, MatchRulesPatch } from "../../../../src/features/ads/match-rules-schema";
+import type { AppVersionRule, MatchRulesPatch, SegmentRule } from "../../../../src/features/ads/match-rules-schema";
 import { platformClient } from "../../platform/api";
 import { useApplication } from "../../platform/AppContext";
 import { ErrorNotice, Loading } from "../../platform/feedback";
@@ -23,6 +23,7 @@ import { Label } from "@/components/ui/label";
 import { CampaignPicker, SlotPicker, CreativePicker } from "./PlacementRecordPicker";
 import { PlacementField } from "./PlacementField";
 import { PlacementMetricsPanel } from "./PlacementMetricsPanel";
+import { PlacementSegmentRule } from "./PlacementSegmentRule";
 import { PlacementVersionRule } from "./PlacementVersionRule";
 import { usePlacementMetrics } from "./usePlacementMetrics";
 import "../../platform/resource-theme.css";
@@ -126,6 +127,17 @@ function Editor({ id, initial }: { id: string; initial: Placement | null }) {
     else matchRules.appVersion = value;
     form.edit({ matchRules: Object.keys(matchRules).length ? matchRules : undefined });
   }
+  const savedSegment = form.saved?.matchRules.segment ?? null;
+  const segmentChange = form.draft.matchRules?.segment;
+  const segment = segmentChange === undefined ? savedSegment : segmentChange;
+  function editSegment(value: SegmentRule | null) {
+    setValidationError(null);
+    const matchRules = { ...form.draft.matchRules };
+    if (value?.operator === savedSegment?.operator && value?.segmentIds.join() === savedSegment?.segmentIds.join())
+      delete matchRules.segment;
+    else matchRules.segment = value;
+    form.edit({ matchRules: Object.keys(matchRules).length ? matchRules : undefined });
+  }
   function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const { matchRules, ...draft } = form.draft;
@@ -137,6 +149,11 @@ function Editor({ id, initial }: { id: string; initial: Placement | null }) {
     if (appVersion?.version === "") {
       setTab("advanced");
       setValidationError(new Error("请选择版本匹配的目标版本"));
+      return;
+    }
+    if (segment && !segment.segmentIds.length) {
+      setTab("advanced");
+      setValidationError(new Error("请至少选择一个人群"));
       return;
     }
     if (!placementSchema.shape.priority.safeParse(draft.priority).success) {
@@ -240,6 +257,7 @@ function Editor({ id, initial }: { id: string; initial: Placement | null }) {
                   />
                 </PlacementField>
                 <PlacementVersionRule appId={app.id} value={appVersion} onChange={editVersion} disabled={form.busy} />
+                <PlacementSegmentRule value={segment} onChange={editSegment} disabled={form.busy} />
               </section>
               <PlacementField label="广告标识" align="center">
                 <Label className="flex items-center gap-2">

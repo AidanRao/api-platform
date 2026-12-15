@@ -1,3 +1,4 @@
+import { request as ssoRequest, segment } from "./segment-fixture";
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, inject, it } from "vitest";
 import migration from "../migrations/0005_ads.sql?raw";
@@ -133,6 +134,7 @@ beforeEach(async () => {
     [
       "ad_placements",
       "app_versions",
+      "segments",
       "ad_slots",
       "ad_creative_versions",
       "ad_creatives",
@@ -148,6 +150,77 @@ describe("placement matching rules", () => {
   const register = (id = appId) => request(`/api/admin/${id}/versions`, "POST", { version: target, versionCode: 21000 });
   const patch = (p: Placement, fields: object) =>
     request(`${scoped()}/placements/${p.id}`, "PATCH", { revision: p.revision, ...fields });
+
+  const getItems = async (auth?: string, version = target) => {
+    const response = await ssoRequest(publicUrl(), "GET", undefined, {
+      "X-App-Version": version, ...(auth ? { Authorization: auth } : {}),
+    });
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
+    const { items } = await read<{ items: { placementId: string }[] }>(response);
+    for (const item of items) {
+      expect(item).not.toHaveProperty("segment");
+      expect(item).not.toHaveProperty("matchRules");
+    }
+    return items.map(item => item.placementId);
+  };
+  const valid = "Bearer valid-buaa-classhopper";
+  const group = (operator: string, ...segmentIds: string[]) => ({ segment: { operator, segmentIds } });
+
+  it("matches only SSO IDs, handles anonymous, invalid and unavailable identities, and fills the carousel", async () => {
+    await register();
+    const a = await campaign(), c = await creative();
+    await slot(appId, { format: "carousel", maxItems: 2 });
+    const other = await segment("同名", { student_id: ["user-1"], student_name: ["user-1"], sso_id: ["user-2"] });
+    const member = await segment("命中", { sso_id: ["user-1"] });
+    const add = (priority: number, matchRules = {}) => placement(a, c, appId, { priority, matchRules });
+    const include = await add(50, { ...group("in", other.id, member.id), ...versionMatch(">=") });
+    const exclude = await add(40, group("notIn", member.id, other.id));
+    const outside = await add(30, group("notIn", other.id));
+    const plain = await add(20), last = await add(10);
+    expect(await getItems(valid)).toEqual([include.id, outside.id]);
+    expect(await getItems(valid, "1.0.0")).toEqual([outside.id, plain.id]);
+    for (const auth of [undefined, "Basic bogus", "Bearer expired", "Bearer valid-second_app"]) {
+      expect(await getItems(auth)).toEqual([exclude.id, outside.id]);
+    }
+    expect(await getItems("Bearer unavailable")).toEqual([plain.id, last.id]);
+    const key = await env.API_PLATFORM_DB.prepare("SELECT snapshot_key FROM segments WHERE id=?").bind(member.id).first<string>("snapshot_key");
+    await env.API_PLATFORM_KV.delete(key!);
+    expect(await getItems(valid)).toEqual([outside.id, plain.id]);
+    expect(await getItems()).toEqual([exclude.id, outside.id]);
+    // One positive result is sufficient to decide a union even with an unreadable list.
+    const hit = await segment("其他命中", { sso_id: ["user-1"] });
+    await patch(include, { matchRules: group("in", hit.id, member.id) }).then(read<Placement>);
+    expect(await getItems(valid)).toEqual([include.id, outside.id]);
+  });
+
+  it("validates references, protects disabled placements, and applies live membership including restore", async () => {
+    const a = await campaign(), c = await creative();
+    await slot();
+    const g = await segment("测试", { sso_id: ["user-1"] });
+    const path = `/api/admin/segments/${g.id}`;
+    const missing = "SEGM-20261215-ABCDEFGHIJ";
+    const create = (matchRules: object) => request(`${scoped()}/placements`, "POST", {
+      campaignId: a.id, slotKey: "home", creativeId: c.id, matchRules,
+    });
+    for (const rule of [group("in"), group("other", g.id), group("notIn", "bad"), group("in", ...Array(101).fill(g.id))])
+      expect((await create(rule)).status).toBe(400);
+    expect((await create(group("notIn", missing))).status).toBe(409);
+    let p = await create(group("in", g.id, g.id)).then(read<Placement>);
+    expect(p.matchRules).toEqual(group("in", g.id));
+    expect((await request(path, "DELETE", { revision: 1 })).status).toBe(409);
+    expect((await patch(p, { matchRules: group("in", missing) })).status).toBe(409);
+    p = await patch(p, { enabled: true }).then(read<Placement>);
+    expect(await getItems(valid)).toEqual([p.id]);
+    expect((await request(path, "PUT", { revision: 1, name: g.name, members: { ...g.members, sso_id: [] } })).status).toBe(200);
+    expect(await getItems(valid)).toEqual([]);
+    expect(await getItems()).toEqual([]);
+    expect((await request(`${path}/versions/1/restore`, "POST", { revision: 2 })).status).toBe(200);
+    expect(await getItems(valid)).toEqual([p.id]);
+    p = await patch(p, { matchRules: { segment: null } }).then(read<Placement>);
+    expect(p.matchRules).toEqual({});
+    expect((await request(path, "DELETE", { revision: 3 })).status).toBe(200);
+    expect(await getItems()).toEqual([p.id]);
+  });
 
   it("applies numeric comparisons and fills the slot after version filtering", async () => {
     expect((await register()).status).toBe(201);

@@ -24,7 +24,7 @@ export function mountAppRoutes(router: Hono<AppEnv>, apps: readonly AppDefinitio
     publicRoutes.route("/feature-flags", createUserFeatureFlagRoutes(app.id, now, verifySso));
     adminRoutes.route("/feature-flags", createAdminFeatureFlagRoutes(app.id));
 
-    publicRoutes.route("/ads", createPublicAdsRoutes(app.id, now));
+    publicRoutes.route("/ads", createPublicAdsRoutes(app.id, now, verifySso));
     adminRoutes.route("/ads", createAppAdsRoutes(app.id, now));
 
     // BUAA-specific capabilities are mounted only for this registered App.

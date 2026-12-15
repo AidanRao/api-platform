@@ -56,6 +56,7 @@ export class SegmentRepository {
     try {
       const deletion = this.db.prepare(`DELETE FROM segments WHERE id=? AND revision=?
         AND NOT EXISTS (SELECT 1 FROM app_versions v, json_each(v.segment_ids) ref WHERE ref.value=segments.id)
+        AND NOT EXISTS (SELECT 1 FROM ad_placements p, json_each(p.match_rules, '$.segment.segmentIds') ref WHERE ref.value=segments.id)
         AND NOT EXISTS (SELECT 1 FROM app_feature_flags f, json_each(f.segment_ids) ref WHERE ref.value=segments.id)`)
         .bind(id, revision);
       const result = await deletion.run();

@@ -1,8 +1,15 @@
 import { z } from "zod";
+import { segmentIdsSchema } from "../segments/schema";
 import { versionNumberSchema } from "../versions/schema";
 
 export const comparisonOperatorSchema = z.enum([">", "<", ">=", "<=", "=="]);
+export const segmentRuleSchema = z.strictObject({
+  operator: z.enum(["in", "notIn"]),
+  segmentIds: segmentIdsSchema.refine(ids => ids.length > 0, "请至少选择一个人群"),
+});
+export type SegmentRule = z.infer<typeof segmentRuleSchema>;
 const ruleSchemas = {
+  segment: segmentRuleSchema,
   appVersion: z.strictObject({
     operator: comparisonOperatorSchema,
     version: versionNumberSchema,
@@ -11,6 +18,7 @@ const ruleSchemas = {
 
 export const matchRulesCreateSchema = z.strictObject(ruleSchemas).partial();
 export const matchRulesPatchSchema = z.strictObject({
+  segment: segmentRuleSchema.nullable().optional(),
   appVersion: ruleSchemas.appVersion.nullable().optional(),
 });
 export const matchRulesSchema = z.looseObject(ruleSchemas).partial();

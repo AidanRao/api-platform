@@ -1,6 +1,7 @@
 import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
+import { verifySsoRequest, type SsoVerifier } from "../../http/sso-auth";
 import type { AppEnv } from "../../http/types";
 import { ApiError } from "../../http/errors";
 import {
@@ -282,21 +283,10 @@ export function createAppAdsRoutes(appId: string, now: () => Date) {
   return router;
 }
 
-export function createPublicAdsRoutes(appId: string, now: () => Date) {
+export function createPublicAdsRoutes(appId: string, now: () => Date, verify: SsoVerifier = verifySsoRequest) {
   const router = routes();
   router.get("/slots/:slotKey", async (c) =>
-    successResponse(
-      "获取成功",
-      requireRecord(
-        await service(c, now).repo.delivery(
-          appId,
-          c.req.param("slotKey"),
-          now().toISOString(),
-          c.req.raw.headers,
-        ),
-        "广告位",
-      ),
-    ),
+    successResponse("获取成功", await service(c, now).delivery(appId, c.req.param("slotKey"), c.req.raw, verify)),
   );
   router.all("/slots/:slotKey", () => methodNotAllowed("GET"));
   return router;
