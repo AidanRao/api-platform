@@ -119,6 +119,7 @@ describe("reservations and API tokens", () => {
     }, {
       code: "versions", name: "版本管理", permissions: [
         { code: "versions:create", name: "新建灰度版本" },
+        { code: "patches:create", name: "登记补丁" },
       ],
     }] });
     const apps = defineApps([{ id: "buaa-classhopper", name: "BUAA" }, { id: "other-app", name: "Other" }]);

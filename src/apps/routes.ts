@@ -1,3 +1,5 @@
+import { canRegisterVersions } from "../features/api-tokens/permissions";
+import { createPatchRoutes } from "../features/versions/patches/routes";
 import { createIclassRoutes } from "../domains/buaa-classhopper/iclass/routes";
 import { createAppAdsRoutes, createPublicAdsRoutes } from "../features/ads/routes";
 import { Hono } from "hono";
@@ -18,9 +20,17 @@ export function mountAppRoutes(router: Hono<AppEnv>, apps: readonly AppDefinitio
     const adminRoutes = new Hono<AppEnv>();
     publicRoutes.route("/announcement", createPublicAnnouncementRoutes(app.id));
     adminRoutes.route("/announcement", createAdminAnnouncementRoutes(app.id, now));
-    adminRoutes.route("/api-tokens", createAdminApiTokenRoutes(app.id, now));
+    adminRoutes.route("/api-tokens", createAdminApiTokenRoutes(app, now));
     publicRoutes.route("/versions", createPublicVersionRoutes(app.id, now, verifySso));
     adminRoutes.route("/versions", createAdminVersionRoutes(app.id, now));
+    const versionTokenPath = `/api/token/${app.id}/versions`;
+    if (canRegisterVersions(app)) router.route(versionTokenPath, createApiTokenVersionRoutes(app, now));
+    if (app.versions?.patches) {
+      const patches = createPatchRoutes(app, now, verifySso);
+      publicRoutes.route("/versions/patches", patches.delivery);
+      adminRoutes.route("/versions/:version/patches", patches.admin);
+      router.route(`${versionTokenPath}/patches`, patches.registration);
+    }
     publicRoutes.route("/feature-flags", createUserFeatureFlagRoutes(app.id, now, verifySso));
     adminRoutes.route("/feature-flags", createAdminFeatureFlagRoutes(app.id));
 
@@ -34,8 +44,7 @@ export function mountAppRoutes(router: Hono<AppEnv>, apps: readonly AppDefinitio
       adminRoutes.route("/", createAdminBuaaClasshopperRoutes(now));
       adminRoutes.route("/reservations", createAdminReservationRoutes(now));
       publicRoutes.route("/reservations", createSsoReservationRoutes(now, verifySso));
-      router.route("/api/token/buaa-classhopper/reservations", createApiTokenReservationRoutes());
-      router.route("/api/token/buaa-classhopper/versions", createApiTokenVersionRoutes(app.id, now));
+      router.route("/api/token/buaa-classhopper/reservations", createApiTokenReservationRoutes(app));
     }
     router.route(appApiPath(app.id), publicRoutes);
     router.route(appApiPath(app.id, true), adminRoutes);

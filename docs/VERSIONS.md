@@ -40,7 +40,7 @@ Content-Type: application/json
 
 此入口用于 BUAA ClassHopper 发布流水线，仅创建版本。Token 必须属于 `buaa-classhopper` 并拥有 `versions:create`（新建灰度版本）权限。管理员可在该 App 的 API Token 创建页中勾选“版本管理 / 新建灰度版本”，将创建后仅展示一次的明文保存到流水线 Secret。
 
-请求为 `{version,versionCode,releaseNotes?,packageInfo?,segmentIds?}`，复用管理接口的字段校验。请求不接受 `releaseType`，包括 `full` 和 `gray` 都返回 400；服务端固定创建为 `gray`。也不能指定 App、修订号或最新版本。Segment 可省略，默认 `[]`；需要灰度投放时，可在此处指定现有 Segment ID，或稍后在管理页面配置。
+请求为 `{version,versionCode,releaseNotes?,packageInfo?,segmentIds?,baselineId?}`，复用管理接口的字段校验。请求不接受 `releaseType`，包括 `full` 和 `gray` 都返回 400；服务端固定创建为 `gray`。也不能指定 App、修订号或最新版本。Segment 可省略，默认 `[]`；需要灰度投放时，可在此处指定现有 Segment ID，或稍后在管理页面配置。
 
 示例 `version.json`：
 
@@ -48,6 +48,7 @@ Content-Type: application/json
 {
   "version": "1.6.0",
   "versionCode": 123,
+  "baselineId": "0123456789abcdef0123456789abcdef",
   "releaseNotes": "## 本次更新\n\n- 优化课程预约体验\n- 修复已知问题",
   "packageInfo": {
     "downloadUrl": "https://example.com/classhopper-1.6.0.apk",
@@ -88,13 +89,31 @@ curl --fail-with-body --request POST \
 | `PUT /latest` | `{revision,version}`，只能指定全量版本，version:null 清空 |
 | `PUT /:version/segments` | `{revision,segmentIds}` 整体替换灰度版本的 Segment 引用，全量版本拒绝此操作（包括空数组） |
 
-版本详情和列表项为 `{version,versionCode,releaseType,releaseNotes,packageInfo,revision,createdAt,updatedAt,segmentIds}`。全量版本的 segmentIds 始终为 `[]`。列表为 `{items,page,pageSize,total}`。不返回按人群估算的用户数，后台显示关联人群数量。客户端查询的版本字段保持 `{version,versionCode,releaseNotes,packageInfo}`。
+版本详情和列表项为 `{version,versionCode,releaseType,releaseNotes,packageInfo,revision,createdAt,updatedAt,segmentIds,baselineId,patchCount}`。全量版本的 segmentIds 始终为 `[]`。列表为 `{items,page,pageSize,total}`。不返回按人群估算的用户数，后台显示关联人群数量。客户端查询的版本字段保持 `{version,versionCode,releaseNotes,packageInfo}`。
 
 引用替换使用该版本 revision，和元数据编辑共享乐观锁，并递增版本 revision。人群 ID 保存于 `app_versions.segment_ids` JSON 数组字段，默认 `[]`。数组和修订号通过单条条件 UPDATE 原子替换；过期请求不修改引用，人群不存在时条件写入不生效并返回 409。最多关联 100 个 Segment，去重排序；传空数组解除全部引用。没有旧的按用户 rollouts 接口。
 
-创建、编辑版本可同时提交 segmentIds，与版本内容在同一条条件 INSERT／UPDATE 中保存。人群已失效时，版本内容也不保存；整个操作只使用一个版本 revision。PATCH 省略 `packageInfo` 保留原值，提交对象整体替换，提交 null 清空，不支持对象内部局部更新。外层 `versionCode` 可通过带 revision 的 PATCH 修改。PATCH 省略 segmentIds 保留原引用，转全量仍会清空引用。全量版本不能提交非空 segmentIds。
+创建、编辑版本可同时提交 segmentIds，与版本内容在同一条条件 INSERT／UPDATE 中保存。人群已失效时，版本内容也不保存；整个操作只使用一个版本 revision。PATCH 省略 `packageInfo` 保留原值，提交对象整体替换，提交 null 清空，不支持对象内部局部更新。未绑定基线时可通过带 revision 的 PATCH 修改外层 `versionCode`。PATCH 省略 segmentIds 保留原引用，转全量仍会清空引用。全量版本不能提交非空 segmentIds。
 
 最新设置使用独立的配置 revision。不存在的版本返回 404；重复版本、编辑冲突、引用失效、发布类型不允许当前操作或删除受保护版本返回 409；参数非法返回 400。
+
+## 版本补丁
+
+先应用 `0013_app_patches.sql`，再部署 Worker 和管理端。应用注册表中的 `versions: { patches: true }` 启用补丁。整包流水线用 `versions:create` 在创建版本时附带 `baselineId`，即正式 APK 的 32 位小写十六进制基线 ID。同一应用内版本和基线一一对应。已绑定后不能修改基线、versionCode 或安装包摘要。未绑定的版本保留原有行为。
+
+管理端在版本列表显示补丁数，点击可直达 `/admin/:appId/versions/:version/patches`。仅已绑定基线的版本显示“补丁管理”页签。所有补丁操作独立于整包发布和最新版本设置。
+
+| 接口 | 行为 |
+| --- | --- |
+| `POST /api/token/:appId/versions/patches/reserve` | 使用 `patches:create` 提交 `{version,commit}`。返回 `{version,commit,baselineId,sequence}`，未找到版本或未绑定基线时返回 404 |
+| `POST /api/token/:appId/versions/patches` | 使用同一权限登记 `{baselineId,sequence,commit,sha256,size}`。提交与预留序号不匹配时返回 404。首次登记返回 201，完全相同的重试返回 200 且保留投放设置。同序号文件不一致返回 409 |
+| `GET /api/admin/:appId/versions/:version/patches` | 按版本查基线，按补丁序号倒序分页，返回 `{items,total}` |
+| `PUT /api/admin/:appId/versions/:version/patches/:sequence` | 启用或调整时提交 `{revision,status:"active",releaseType,mode}`。灰度 `gray` 须附带非空 `segmentIds`，全量 `full` 不带。生效方式为静默 `silent` 或提示重启 `prompt` |
+| `GET /api/:appId/versions/patches/:baselineId` | 返回 `{revoked,patch}`。撤回序号均可匿名获取。返回符合条件的最高序号补丁 `{sequence,sha256,size,mode}` 或 null。匿名只取全量，灰度匹配已验证的 SSO ID |
+
+构建前按应用和版本查找基线，使用修复提交的完整 40 位小写 SHA 预留序号。每个基线从 1 开始原子递增。同一基线和提交重试时返回原序号，即使该补丁已投放或撤回也不会新建。构建失败允许跳号，尚未登记文件的记录不计入补丁数、不能投放，也不阻止删除版本。删除版本会同时清理未完成的预留。
+
+新补丁默认未启用。停用提交 `{revision,status:"inactive"}`，停止新投放并保留原配置和 Segment 引用。永久撤回提交 `{revision,status:"revoked"}`，释放人群引用，客户端收到撤回指令后在下次冷启动恢复原始 APK。已有补丁的版本不可删除，保留撤回记录。
 
 ## 管理页面
 

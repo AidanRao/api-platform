@@ -1,9 +1,8 @@
 import type { AppDefinition } from "./schema";
 import { BUSINESS_KEY_PATTERN } from "../infrastructure/business-key";
 import { featureKeySchema } from "../features/feature-flags/schema";
+import { versionNumberSchema } from "../features/versions/schema";
 export type { AppDefinition } from "./schema";
-
-/** Application identity is code-maintained and independent of business capabilities. */
 
 export function defineApps(apps: readonly AppDefinition[]): readonly AppDefinition[] {
   const ids = new Set<string>();
@@ -19,7 +18,7 @@ export function defineApps(apps: readonly AppDefinition[]): readonly AppDefiniti
 
 // Add new apps here. Common capabilities are provided to every registered app.
 export const APPS = defineApps([
-  { id: "buaa-classhopper", name: "BUAA ClassHopper" },
+  { id: "buaa-classhopper", name: "BUAA ClassHopper", versions: { patches: true } },
 ]);
 
 export function findApp(id: string, apps: readonly AppDefinition[] = APPS): AppDefinition | undefined {
@@ -42,10 +41,12 @@ export function isAdminPage(pathname: string, apps: readonly AppDefinition[] = A
   const app = appFromAdminPath(pathname, apps);
   if (!app) return false;
   const page = pathname.slice(`/admin/${app.id}`.length).replace(/\/$/, "");
+  if (page === "/versions" || page === "/versions/new") return true;
+  const version = /^\/versions\/([^/]+)(\/patches)?$/.exec(page);
+  if (version) return (!version[2] || app.versions?.patches === true) && versionNumberSchema.safeParse(version[1]).success;
   const featureEditor = /^\/feature-flags\/([^/]+)\/edit$/.exec(page);
   if (featureEditor) return featureKeySchema.safeParse(featureEditor[1]).success;
   return /^\/ads\/(?:slots|placements)(?:\/[^/]+)?$/.test(page) || page === "" || /^\/announcements(?:\/[^/]+)?$/.test(page)
-    || /^\/versions(?:\/(?:new|(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)))?$/.test(page)
     || page === "/feature-flags" || page === "/feature-flags/new"
     || page === "/api-tokens" || page === "/api-tokens/new"
     || (app.id === "buaa-classhopper" && (page === "/whitelist" || page === "/reservations"));

@@ -8,7 +8,7 @@ import { emptyMembers, type Members, type Segment } from "../src/features/segmen
 import { ACCESS_POLICY_KEY } from "../src/domains/buaa-classhopper/access-policy/repository";
 
 export const now = () => new Date("2026-10-24T00:00:00Z");
-export const apps = defineApps([{ id: "buaa-classhopper", name: "BUAA" }, { id: "second_app", name: "Second" }]);
+export const apps = defineApps([{ id: "buaa-classhopper", name: "BUAA", versions: { patches: true } }, { id: "second_app", name: "Second" }]);
 export const app = createApp(async () => ({ subject: "admin", email: null }), now, apps, async (request, _issuer, appId) => {
   const token = bearerToken(request);
   if (token === "unavailable") throw new ApiError("SSO 公钥暂时不可用", 503);
@@ -17,7 +17,7 @@ export const app = createApp(async () => ({ subject: "admin", email: null }), no
 });
 export async function migrate() { await env.API_PLATFORM_DB.batch([...inject("adsMigration"), ...inject("segmentMigration")].map((s) => env.API_PLATFORM_DB.prepare(s))); }
 export async function clean() {
-  await env.API_PLATFORM_DB.batch(["app_version_settings", "app_versions", "app_feature_flags", "segments"].map((t) => env.API_PLATFORM_DB.prepare(`DELETE FROM ${t}`)));
+  await env.API_PLATFORM_DB.batch(["app_version_settings", "app_versions", "app_patches", "app_feature_flags", "segments"].map((t) => env.API_PLATFORM_DB.prepare(`DELETE FROM ${t}`)));
   await env.API_PLATFORM_KV.delete(ACCESS_POLICY_KEY);
 }
 export async function request(path: string, method = "GET", body?: unknown, headers: Record<string, string> = {}) {

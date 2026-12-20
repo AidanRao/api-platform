@@ -3,7 +3,7 @@ import { APPS, appApiPath, appFromAdminPath, defineApps, findApp, isAdminPage } 
 
 describe("code-maintained application registry", () => {
   it("resolves app identity and its path without depending on capabilities", () => {
-    expect(findApp("buaa-classhopper")).toEqual({ id: "buaa-classhopper", name: "BUAA ClassHopper" });
+    expect(findApp("buaa-classhopper")).toEqual({ id: "buaa-classhopper", name: "BUAA ClassHopper", versions: { patches: true } });
     expect(appFromAdminPath("/admin/buaa-classhopper/")).toBe(APPS[0]);
     expect(appFromAdminPath("/admin/buaa-classhopper")).toBe(APPS[0]);
     expect(appApiPath("buaa-classhopper", true)).toBe("/api/admin/buaa-classhopper");
@@ -18,6 +18,13 @@ describe("code-maintained application registry", () => {
   });
   it.each(["/admin/unknown/", "/admin/", "/admin/index.html", "/admin/buaa-classhopper-other/", "/admin/%62uaa-classhopper/"])("rejects non-registered management paths %s", (path) => {
     expect(appFromAdminPath(path)).toBeUndefined();
+  });
+  it("exposes patch tabs only for enabled apps and valid version numbers", () => {
+    const link = "/admin/second/versions/1.2.3/patches";
+    expect(isAdminPage(link, [{ id: "second", name: "Second" }])).toBe(false);
+    expect(isAdminPage(link, [{ id: "second", name: "Second", versions: { patches: true } }])).toBe(true);
+    expect(isAdminPage("/admin/buaa-classhopper/versions/new/patches")).toBe(false);
+    expect(isAdminPage("/admin/buaa-classhopper/patches")).toBe(false);
   });
   it("rejects duplicates, empty names and reserved or unsafe slugs", () => {
     expect(() => defineApps([{ id: "test", name: "Test" }, { id: "test", name: "Again" }])).toThrow();

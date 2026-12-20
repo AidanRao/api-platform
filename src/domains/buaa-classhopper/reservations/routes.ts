@@ -2,6 +2,7 @@ import { zValidator } from "@hono/zod-validator";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 
+import type { AppDefinition } from "../../../apps/schema";
 import { createApiTokenRoutes } from "../../../http/api-token";
 import { ApiError } from "../../../http/errors";
 import { errorResponse, methodNotAllowed, successResponse } from "../../../http/response";
@@ -141,8 +142,8 @@ async function deleteReservation(env: Env, id: string, ownerId?: string) {
   return { id };
 }
 
-export function createApiTokenReservationRoutes() {
-  const tokenRoutes = createApiTokenRoutes(appId);
+export function createApiTokenReservationRoutes(app: AppDefinition) {
+  const tokenRoutes = createApiTokenRoutes(app);
   tokenRoutes.get("/:id", "reservations:read", async (context) => {
     const value = await new ReservationRepository(context.env.API_PLATFORM_DB).get(context.req.param("id")!);
     if (!value) throw new ApiError("预约不存在", 404);

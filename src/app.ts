@@ -28,7 +28,7 @@ export function createApp(
   application.use("/admin/*", accessAuth(verifyAccess));
   application.use("/api/admin/*", accessAuth(verifyAccess));
   application.all("/admin/*", (context) => serveAdminAsset(context, apps));
-  application.get("/api/admin/apps", () => successResponse("获取成功", { items: apps.map(({ id, name }) => ({ id, name })) }, 200, { "Cache-Control": "no-store" }));
+  application.get("/api/admin/apps", () => successResponse("获取成功", { items: apps.map(({ id, name, versions }) => ({ id, name, versions })) }, 200, { "Cache-Control": "no-store" }));
   application.all("/api/admin/apps", () => methodNotAllowed("GET"));
   application.route("/api/admin/media", createMediaRoutes(now));
   application.route("/api/admin/ads", createPlatformAdsRoutes(now));

@@ -14,11 +14,15 @@ export class VersionService {
   }
   async create(input: CreateVersion) {
     const value = await this.repo.create(input, this.now().toISOString());
-    if (!value) throw new ApiError("版本号已存在或所选人群已失效，请刷新核对后重试", 409);
+    if (!value) throw new ApiError("版本号或基线已存在，或所选人群已失效，请刷新核对后重试", 409);
     return value;
   }
   async update(version: string, input: z.infer<typeof patchVersionSchema>) {
     const current = await this.require(version);
+    if (current.baselineId && (
+      (input.versionCode !== undefined && input.versionCode !== current.versionCode) ||
+      (input.packageInfo !== undefined && input.packageInfo?.sha256 !== current.packageInfo?.sha256)
+    )) throw new ApiError("已绑定基线的版本不能更换安装包或版本代码", 409);
     if (input.releaseType === "gray" && (await this.repo.settings()).latestVersion === version) {
       throw new ApiError("最新版本必须为全量，请先更改最新版本设置", 409);
     }
@@ -31,7 +35,7 @@ export class VersionService {
   }
   async delete(version: string, revision: number) {
     await this.require(version);
-    if (!await this.repo.delete(version, revision)) throw new ApiError("无法删除：版本仍是最新版本、关联灰度人群或记录已变化", 409);
+    if (!await this.repo.delete(version, revision)) throw new ApiError("无法删除：版本仍是最新版本、关联灰度人群、已有补丁或记录已变化", 409);
   }
   async settings() {
     const { latestVersion, revision } = await this.repo.settings();

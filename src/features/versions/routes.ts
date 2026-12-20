@@ -6,7 +6,7 @@ import { errorResponse, methodNotAllowed, successResponse } from "../../http/res
 import { verifySsoRequest, type SsoVerifier } from "../../http/sso-auth";
 import type { AppEnv } from "../../http/types";
 import { createApiTokenRoutes } from "../../http/api-token";
-import type { PermissionApp } from "../api-tokens/permissions";
+import type { AppDefinition } from "../../apps/schema";
 import { VersionRepository } from "./repository";
 import { createSegmentService } from "../segments/service";
 import { segmentReferencesSchema } from "../segments/schema";
@@ -28,10 +28,12 @@ function audit(c: Context<AppEnv>, appId: string, action: string) {
   const actor = token ? { actorTokenId: token.tokenId } : { actorSubject: c.get("accessIdentity").subject };
   console.log(JSON.stringify({ message: "versions changed", appId, action, ...actor }));
 }
-export function createApiTokenVersionRoutes(appId: PermissionApp, now: () => Date) {
-  const router = routes(), tokenRoutes = createApiTokenRoutes(appId);
+export function createApiTokenVersionRoutes(app: AppDefinition, now: () => Date) {
+  const appId = app.id;
+  const router = routes(), tokenRoutes = createApiTokenRoutes(app);
   tokenRoutes.post("/", "versions:create", async (c) => {
     const input = parse(s.createTokenVersionSchema, await body(c));
+    if (input.baselineId && !app.versions?.patches) throw new ApiError("当前应用不支持补丁", 400);
     const value = await service(c, appId, now).create({ ...input, releaseType: "gray" });
     audit(c, appId, "create"); return successResponse("版本已创建", value, 201);
   });

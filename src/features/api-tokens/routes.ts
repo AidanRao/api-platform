@@ -4,6 +4,7 @@ import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
 
 import { generateApiToken, hashApiToken } from "../../http/api-token";
+import type { AppDefinition } from "../../apps/schema";
 import { appPermissionGroups, appPermissions } from "./permissions";
 import { ApiError } from "../../http/errors";
 import { errorResponse, methodNotAllowed, successResponse } from "../../http/response";
@@ -27,10 +28,11 @@ const view = (row: TokenRow) => ({
   createdBy: row.createdBy, createdAt: row.createdAt,
 });
 
-export function createAdminApiTokenRoutes(appId: string, now: () => Date) {
+export function createAdminApiTokenRoutes(app: AppDefinition, now: () => Date) {
+  const appId = app.id;
   const routes = new Hono<AppEnv>();
   routes.use("*", async (context, next) => { await next(); context.header("Cache-Control", "no-store"); });
-  routes.get("/permissions", () => successResponse("获取成功", { groups: appPermissionGroups(appId) }));
+  routes.get("/permissions", () => successResponse("获取成功", { groups: appPermissionGroups(app) }));
   routes.get("/", async (context) => {
     const result = await context.env.API_PLATFORM_DB.prepare(
       `SELECT ${columns} FROM api_tokens WHERE app_id = ? ORDER BY created_at DESC, id DESC`,
@@ -42,7 +44,7 @@ export function createAdminApiTokenRoutes(appId: string, now: () => Date) {
     if (!result.success) return errorResponse("请求数据格式错误", 400);
   }), async (context) => {
     const input = context.req.valid("json");
-    const allowed = appPermissions(appId);
+    const allowed = appPermissions(app);
     if (new Set(input.permissions).size !== input.permissions.length ||
         !input.permissions.every((permission) => allowed.includes(permission))) {
       throw new ApiError("API Token 权限无效", 400);

@@ -8,7 +8,7 @@ export default defineConfig({
     include: ["test/**/*.spec.ts"],
     provide: {
       adsMigration: migrations.filter((m) => ["0005_ads.sql", "0006_ads_slots_always_enabled.sql", "0009_ads_show_ad_label.sql", "0010_ads_match_rules.sql"].includes(m.name)).flatMap((m) => m.queries),
-      segmentMigration: migrations.filter((m) => ["0007_app_versions.sql", "0008_version_package_info.sql", "0011_feature_flags.sql", "0012_segment_history.sql"].includes(m.name)).flatMap((m) => m.queries),
+      segmentMigration: migrations.filter((m) => ["0007_app_versions.sql", "0008_version_package_info.sql", "0011_feature_flags.sql", "0012_segment_history.sql", "0013_app_patches.sql"].includes(m.name)).flatMap((m) => m.queries),
     },
   },
   plugins: [

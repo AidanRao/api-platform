@@ -6,14 +6,14 @@ Segment 在平台共享。公告、版本、灰度开关、广告位和投放按
 
 | 层次 | 代码入口 | 责任 |
 | --- | --- | --- |
-| App 注册 | `src/apps/registry.ts` | 代码维护 `id`、`name`，校验唯一且合法的路径标识；仅后端维护，前端通过 API 获取 |
+| App 注册 | `src/apps/registry.ts` | 代码维护 `id`、`name` 和可选的版本补丁配置，校验唯一且合法的路径标识；仅后端维护，前端通过 API 获取 |
 | 后端装配 | `src/apps/routes.ts` | 为每个 App 挂载全部通用能力，另外挂载应用专属扩展 |
 | 通用业务 | `src/features/announcements/`、`src/features/ads/`、`src/features/versions/`、`src/features/feature-flags/`、`src/features/segments/` | 各自拥有 schema、存储和业务规则；App 资源接收平台传入的身份 |
 | 共享媒体 | `src/features/media/`、`src/infrastructure/oss.ts` | 同源上传入口、图片校验和 OSS 存储，不引用公告业务 |
 | 管理框架 | `web/src/App.tsx`、`web/src/platform/` | React Router 路由、App 上下文、TanStack Query、会话草稿和通用 API 客户端 |
 | 应用扩展 | `src/domains/buaa-classhopper/` 与对应前端目录 | 只向 BUAA 提供 iClass 白名单和签到预约 |
 
-基础设施和 HTTP 层不导入具体业务模块。App 注册表不导入公告／广告，不包含逐个 App 的通用能力开关。通用模块不包含 `buaa-classhopper` 的名称或请求地址。数据库、OSS 配置和管理 HTML 都归平台共享。
+基础设施和 HTTP 层不导入具体业务模块。App 注册表不导入公告／广告，版本补丁通过 `versions: { patches: true }` 按需启用，默认关闭。通用模块不包含 `buaa-classhopper` 的名称或请求地址。数据库、OSS 配置和管理 HTML 都归平台共享。
 
 ## 注册 App
 
@@ -41,6 +41,8 @@ BUAA 专属签到预约的 SSO、API Token 接口及 D1 表见 [预约文档](./
 
 BUAA 发布流水线可使用 `versions:create` 权限调用 `POST /api/token/buaa-classhopper/versions` 创建灰度版本；不能提交发布类型，也不能更改最新版本。该路由复用平台版本 Service，按 App 绑定 Token 鉴权。请求与调用示例见 [版本管理文档](./VERSIONS.md#流水线创建接口)。
 
+补丁由版本管理负责。启用后自动提供补丁页签、版本和补丁登记权限以及客户端查询接口。当前只有 BUAA ClassHopper 启用。详情见[版本补丁](./VERSIONS.md#版本补丁)。
+
 ## 平台管理接口与前端
 
 平台人群入口为 `/admin/segments`，独立于 App。Segment 仅提供名称、三类名单、修订号和字段条目数，不提供说明字段、引用查询或消费者注册表。版本业务在 `app_versions.segment_ids` JSON 数组中保存人群 ID，由 Repository 条件写入及人群条件删除保护引用；iClass 白名单在 KV 中保存引用配置，通过 `SegmentReader.load()`、`mergeMembers`、`matchesMembers` 读取、合并与匹配。详见 [共享人群协议](./SEGMENTS.md)。
@@ -48,7 +50,7 @@ BUAA 发布流水线可使用 `versions:create` 权限调用 `POST /api/token/bu
 `GET /api/admin/apps` 需要 Cloudflare Access，返回 `Cache-Control: no-store`，顺序与代码注册表一致：
 
 ```json
-{"code":1,"msg":"获取成功","data":{"items":[{"id":"buaa-classhopper","name":"BUAA ClassHopper"}]}}
+{"code":1,"msg":"获取成功","data":{"items":[{"id":"buaa-classhopper","name":"BUAA ClassHopper","versions":{"patches":true}}]}}
 ```
 
 前端只共享 `src/apps/schema.ts` 的类型与校验，不能导入 `APPS` 运行时目录。增加应用后目录接口和通用能力自动生效。

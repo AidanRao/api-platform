@@ -4,7 +4,8 @@ import { Hono, type Handler } from "hono";
 import { ApiError } from "./errors";
 import { bearerToken } from "./sso-auth";
 import type { AppEnv } from "./types";
-import { appPermissions, type PermissionApp, type PermissionFor } from "../features/api-tokens/permissions";
+import type { AppDefinition } from "../apps/schema";
+import { appPermissions, type Permission } from "../features/api-tokens/permissions";
 
 const encoder = new TextEncoder();
 const tokenPattern = /^apt_[A-Za-z0-9_-]{43}$/;
@@ -19,8 +20,9 @@ export function generateApiToken(): string {
   return `apt_${base64}`;
 }
 
-export function apiTokenAuth(appId: string, permission: string) {
-  if (!appPermissions(appId).includes(permission)) throw new Error(`Unknown permission: ${appId}/${permission}`);
+function apiTokenAuth(app: AppDefinition, permission: Permission) {
+  const appId = app.id;
+  if (!appPermissions(app).includes(permission)) throw new Error(`Unknown permission: ${appId}/${permission}`);
   return createMiddleware<AppEnv>(async (context, next) => {
     const token = bearerToken(context.req.raw);
     if (!tokenPattern.test(token)) throw new ApiError("API Token 无效", 401);
@@ -42,15 +44,15 @@ export function apiTokenAuth(appId: string, permission: string) {
 }
 
 /** A token route cannot be registered without a permission. */
-export function createApiTokenRoutes<const A extends PermissionApp>(appId: A) {
+export function createApiTokenRoutes(app: AppDefinition) {
   const routes = new Hono<AppEnv>();
   return {
-    get(path: string, permission: PermissionFor<A>, handler: Handler<AppEnv>) {
-      routes.get(path, apiTokenAuth(appId, permission), handler);
+    get(path: string, permission: Permission, handler: Handler<AppEnv>) {
+      routes.get(path, apiTokenAuth(app, permission), handler);
       return this;
     },
-    post(path: string, permission: PermissionFor<A>, handler: Handler<AppEnv>) {
-      routes.post(path, apiTokenAuth(appId, permission), handler);
+    post(path: string, permission: Permission, handler: Handler<AppEnv>) {
+      routes.post(path, apiTokenAuth(app, permission), handler);
       return this;
     },
     routes,

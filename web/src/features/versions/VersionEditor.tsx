@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useNavigate, useParams } from "react-router";
+import { useLocation, useNavigate, useParams } from "react-router";
 import { createVersionSchema, type AppVersion } from "../../../../src/features/versions/schema";
 import { useApplication } from "../../platform/AppContext";
 import { useDraft } from "../../platform/drafts";
@@ -18,9 +18,11 @@ import { Label } from "@/components/ui/label";
 import { SegmentedChoice } from "@/components/ui/segmented-choice";
 import { AlertDialog, AlertDialogTrigger, AlertDialogContent, AlertDialogHeader, AlertDialogTitle, AlertDialogDescription, AlertDialogFooter, AlertDialogCancel, AlertDialogAction } from "@/components/ui/alert-dialog";
 import { createVersionClient } from "./api";
+import Patches from "./patches/Patches";
 import { VersionWhitelist } from "../../domains/buaa-classhopper/whitelist/PolicyEditor";
 import "../../platform/resource-theme.css";
 
+const tabStyle = "-mb-px border-b border-transparent px-1 pb-3 text-sm font-medium text-muted-foreground data-[state=active]:border-primary data-[state=active]:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50";
 type Draft = { version: string; releaseType: AppVersion["releaseType"]; segmentIds: string[]; releaseNotes: string; downloadUrl: string; size: string; versionCode: string; sha256: string };
 const empty: Draft = { version: "", releaseType: "gray", segmentIds: [], releaseNotes: "", downloadUrl: "", size: "", versionCode: "", sha256: "" };
 const fields = (v: AppVersion): Draft => ({ version: v.version, releaseType: v.releaseType, segmentIds: v.segmentIds, releaseNotes: v.releaseNotes, downloadUrl: v.packageInfo?.downloadUrl ?? "", size: v.packageInfo ? String(v.packageInfo.downloadSizeBytes) : "", versionCode: String(v.versionCode), sha256: v.packageInfo?.sha256 ?? "" });
@@ -41,7 +43,18 @@ function Editor({ initial, id }: { initial: AppVersion | null; id: string }) {
   const settings = useQuery({ queryKey: [...resourceKey(app.id, "versions"), "settings"], queryFn: () => api.settings(), enabled: initial !== null });
   const [session, setSession, remove] = useDraft<Session>(app.id, "versions", id, () => ({ saved: initial, draft: initial ? fields(initial) : { ...empty }, conflict: false, latest: null }), dirty);
   const [error, setError] = useState<unknown>(null);
-  const [tab, setTab] = useState("basic"), [uploading, setUploading] = useState(false);
+  const baselineId = app.versions?.patches ? session.saved?.baselineId : null;
+  const onPatchPath = useLocation().pathname.replace(/\/$/, "").endsWith("/patches");
+  const [section, setSection] = useState("basic");
+  const tab = baselineId && onPatchPath ? "patches" : section;
+  function setTab(value: string) {
+    const patches = value === "patches";
+    if (!patches) setSection(value);
+    if (patches !== onPatchPath) {
+      navigate(`/admin/${app.id}/versions/${id}${patches ? "/patches" : ""}`, { replace: true });
+    }
+  }
+  const [uploading, setUploading] = useState(false);
   function change<K extends keyof Draft>(name: K, value: Draft[K]) { setSession((s) => ({ ...s, draft: { ...s.draft, [name]: value } })); }
   const save = useMutation({ mutationFn: async () => {
     setError(null); setSession((s) => s, true);
@@ -83,7 +96,7 @@ function Editor({ initial, id }: { initial: AppVersion | null; id: string }) {
   return <div className="resource-theme space-y-5">
     <header className="flex items-center justify-between gap-3">
       <h1 className="text-2xl font-semibold">{session.saved ? `版本 ${session.saved.version}` : "新建版本"}</h1>
-      {session.saved && <AlertDialog><AlertDialogTrigger asChild><Button type="button" variant="outline" disabled={!canSetLatest} title={session.saved.releaseType !== "full" ? "仅全量版本可设为最新" : dirty(session) ? "请先保存版本修改" : undefined}>{latest.isPending ? "设置中…" : isLatest ? "已是最新" : "设为最新"}</Button></AlertDialogTrigger>
+      {session.saved && tab !== "patches" && <AlertDialog><AlertDialogTrigger asChild><Button type="button" variant="outline" disabled={!canSetLatest} title={session.saved.releaseType !== "full" ? "仅全量版本可设为最新" : dirty(session) ? "请先保存版本修改" : undefined}>{latest.isPending ? "设置中…" : isLatest ? "已是最新" : "设为最新"}</Button></AlertDialogTrigger>
         <AlertDialogContent className="resource-theme"><AlertDialogHeader><AlertDialogTitle>将 {session.saved.version} 设为最新版本？</AlertDialogTitle><AlertDialogDescription>灰度用户获得匹配版本与最新全量版本中的最高版本。</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel>取消</AlertDialogCancel><AlertDialogAction disabled={!canSetLatest} onClick={() => latest.mutate()}>确认</AlertDialogAction></AlertDialogFooter></AlertDialogContent>
       </AlertDialog>}
     </header>
@@ -97,16 +110,17 @@ function Editor({ initial, id }: { initial: AppVersion | null; id: string }) {
       {!session.latest && <Button type="button" variant="outline" onClick={() => void api.get(id).then((latest) => setSession((s) => ({ ...s, latest }))).catch(setError)}>重新获取服务器内容</Button>}
     </div>}
       <Tabs.Root value={tab} onValueChange={setTab}>
-        <Tabs.List aria-label="版本设置" className="mb-6 flex gap-6 border-b">
-          <Tabs.Trigger value="basic" disabled={busy} className="-mb-px border-b border-transparent px-1 pb-3 text-sm font-medium text-muted-foreground data-[state=active]:border-primary data-[state=active]:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50">基本信息</Tabs.Trigger>
-          <Tabs.Trigger value="package" disabled={busy} className="-mb-px border-b border-transparent px-1 pb-3 text-sm font-medium text-muted-foreground data-[state=active]:border-primary data-[state=active]:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50">安装包</Tabs.Trigger>
-          {app.id === "buaa-classhopper" && <Tabs.Trigger value="whitelist" disabled={busy || !session.saved} title={!session.saved ? "请先保存版本" : undefined} className="-mb-px border-b border-transparent px-1 pb-3 text-sm font-medium text-muted-foreground data-[state=active]:border-primary data-[state=active]:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50">白名单</Tabs.Trigger>}
+        <Tabs.List aria-label="版本设置" className="mb-6 flex gap-4 overflow-x-auto whitespace-nowrap border-b sm:gap-6">
+          <Tabs.Trigger value="basic" disabled={busy} className={tabStyle}>基本信息</Tabs.Trigger>
+          <Tabs.Trigger value="package" disabled={busy} className={tabStyle}>安装包</Tabs.Trigger>
+          {app.id === "buaa-classhopper" && <Tabs.Trigger value="whitelist" disabled={busy || !session.saved} title={!session.saved ? "请先保存版本" : undefined} className={tabStyle}>白名单</Tabs.Trigger>}
+          {baselineId && <Tabs.Trigger value="patches" disabled={busy} className={tabStyle}>补丁管理</Tabs.Trigger>}
         </Tabs.List>
-        <form className="space-y-6" hidden={tab === "whitelist"} noValidate onSubmit={(e) => { e.preventDefault(); if (!busy && !session.conflict) save.mutate(); }}>
+        <form className="space-y-6" hidden={tab === "whitelist" || tab === "patches"} noValidate onSubmit={(e) => { e.preventDefault(); if (!busy && !session.conflict) save.mutate(); }}>
         <Tabs.Content value="basic" className="space-y-6">
           <fieldset disabled={busy} className="min-w-0 space-y-6">
             <div className="space-y-2"><Label htmlFor="version-number">版本号</Label><Input id="version-number" className="max-w-sm" placeholder="1.4.1" value={session.draft.version} readOnly={Boolean(session.saved)} required onChange={(e) => change("version", e.target.value)} /></div>
-            <div className="max-w-sm space-y-2"><Label htmlFor="version-code">versionCode</Label><Input id="version-code" type="number" min="1" max="2100000000" step="1" value={session.draft.versionCode} onChange={(e) => change("versionCode", e.target.value)} /></div>
+            <div className="max-w-sm space-y-2"><Label htmlFor="version-code">versionCode</Label><Input id="version-code" type="number" min="1" max="2100000000" step="1" readOnly={Boolean(baselineId)} value={session.draft.versionCode} onChange={(e) => change("versionCode", e.target.value)} /></div>
             <MarkdownEditor id="version-notes" label="更新说明（Markdown）" value={session.draft.releaseNotes} onChange={(value) => change("releaseNotes", value)} disabled={busy}
               onUploadingChange={(active) => { setUploading(active); setSession((s) => s, active); }} placeholder="输入更新说明，支持 Markdown…" />
             <hr className="border-t" />
@@ -120,12 +134,13 @@ function Editor({ initial, id }: { initial: AppVersion | null; id: string }) {
           <fieldset disabled={busy} className="max-w-2xl space-y-6">
             <div className="space-y-2"><Label htmlFor="version-url">下载地址</Label><Input id="version-url" type="url" maxLength={2048} placeholder="https://example.com/app.apk" value={session.draft.downloadUrl} onChange={(e) => change("downloadUrl", e.target.value)} /></div>
             <div className="max-w-sm space-y-2"><Label htmlFor="version-size">文件大小（字节）</Label><Input id="version-size" type="number" min="1" step="1" max={Number.MAX_SAFE_INTEGER} value={session.draft.size} onChange={(e) => change("size", e.target.value)} /></div>
-            <div className="space-y-2"><Label htmlFor="package-sha256">SHA-256</Label><Input id="package-sha256" maxLength={64} value={session.draft.sha256} onChange={(e) => change("sha256", e.target.value)} /></div>
+            <div className="space-y-2"><Label htmlFor="package-sha256">SHA-256</Label><Input id="package-sha256" maxLength={64} readOnly={Boolean(baselineId)} value={session.draft.sha256} onChange={(e) => change("sha256", e.target.value)} /></div>
           </fieldset>
         </Tabs.Content>
-          {tab !== "whitelist" && <EditorActions><Button type="submit" disabled={busy || session.conflict || (Boolean(session.saved) && !dirty(session))}>{save.isPending || uploading ? "保存中…" : "保存版本"}</Button></EditorActions>}
+          {(tab === "basic" || tab === "package") && <EditorActions><Button type="submit" disabled={busy || session.conflict || (Boolean(session.saved) && !dirty(session))}>{save.isPending || uploading ? "保存中…" : "保存版本"}</Button></EditorActions>}
         </form>
         {app.id === "buaa-classhopper" && session.saved && <Tabs.Content value="whitelist"><VersionWhitelist version={session.saved.version} /></Tabs.Content>}
+        {baselineId && <Tabs.Content value="patches"><Patches key={baselineId} version={id} baselineId={baselineId} /></Tabs.Content>}
       </Tabs.Root>
   </div>;
 }
