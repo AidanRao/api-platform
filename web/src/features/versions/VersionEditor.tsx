@@ -110,7 +110,7 @@ function Editor({ initial, id }: { initial: AppVersion | null; id: string }) {
       {!session.latest && <Button type="button" variant="outline" onClick={() => void api.get(id).then((latest) => setSession((s) => ({ ...s, latest }))).catch(setError)}>重新获取服务器内容</Button>}
     </div>}
       <Tabs.Root value={tab} onValueChange={setTab}>
-        <Tabs.List aria-label="版本设置" className="mb-6 flex gap-4 overflow-x-auto whitespace-nowrap border-b sm:gap-6">
+        <Tabs.List aria-label="版本设置" className="mb-6 flex flex-wrap gap-x-4 gap-y-3 whitespace-nowrap border-b sm:gap-x-6">
           <Tabs.Trigger value="basic" disabled={busy} className={tabStyle}>基本信息</Tabs.Trigger>
           <Tabs.Trigger value="package" disabled={busy} className={tabStyle}>安装包</Tabs.Trigger>
           {app.id === "buaa-classhopper" && <Tabs.Trigger value="whitelist" disabled={busy || !session.saved} title={!session.saved ? "请先保存版本" : undefined} className={tabStyle}>白名单</Tabs.Trigger>}
